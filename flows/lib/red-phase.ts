@@ -79,7 +79,7 @@ export const evidenceAt = (
     }
     for (const tag of tags) {
       const result = yield* lintCommand(
-        nodeProcessExecutor,
+        unit.processes ?? nodeProcessExecutor,
         events,
         commandFor(source.argv, tag),
         appRoot

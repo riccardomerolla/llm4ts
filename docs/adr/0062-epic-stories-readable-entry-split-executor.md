@@ -121,7 +121,12 @@ from that plan.
     `Effect.acquireRelease`, released when the task merges, hands back,
     fails or is interrupted. A story's own worktree is not: it outlives the
     run on purpose, which is how a rerun resumes.
-12. **Coverage is held per set of modules.** `vitest.config.ts` adds
+12. **Commands run through the `ProcessExecutor` service.** The gates,
+    the worktree setup, the test gate, the Node preflight and the red
+    phase's per-criterion command take the executor the caller provides
+    (`EpicUnitContext.processes` for a policy), Node's own otherwise. The
+    program no longer reaches for `nodeProcessExecutor` directly.
+13. **Coverage is held per set of modules.** `vitest.config.ts` adds
     thresholds for `packages/flow/src/Stor*.ts` and
     `flows/lib/epic-stories-*.ts`, a little under where this left them.
 
@@ -167,11 +172,14 @@ Terminal | ChildProcessSpawner | Stdio`, which come from
   name; it puts one flow's 3,000 lines and about a hundred names into the
   package whose rule is to stay thin.
 - **`Context.Service`s for the function-valued options** (plan, phase 4):
-  the story gates, the worktree setup, the test gate, the story judge. Each
-  is built per unit from that unit's plan, state folder and events, so its
-  layer would be rebuilt per unit, which is what an option already is. A
-  service beside the option would be a second way to say the same thing,
-  against "extend the existing seams instead of writing one-off variants".
+  the story gates, the worktree setup, the test gate, the story judge. What
+  was replaceable underneath three of them is now a service: the program
+  takes the `ProcessExecutor` service for the gates, the setup, the test
+  gate and the Node preflight, Node's own when none is provided, in place
+  of a global. The options themselves stay options: each is built per unit
+  from that unit's plan, state folder and events, so its layer would be
+  rebuilt per unit, which is what an option already is, and a service
+  beside the option would be a second way to say the same thing.
 
 Also open:
 

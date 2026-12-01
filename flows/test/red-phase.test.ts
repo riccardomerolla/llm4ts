@@ -10,7 +10,8 @@ import { ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
 import type { StorySeats } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { generateStoryPlan, testOnlyStories, type EpicUnitContext } from "../lib/epic-stories.ts"
-import { needsRedPhase, storiesTestFirst } from "../lib/red-phase.ts"
+import { evidenceAt, needsRedPhase, storiesTestFirst } from "../lib/red-phase.ts"
+import { makeFakeProcessExecutor } from "@llm4ts/core/ProcessExecutor"
 import { idleContext, idleGit, replying, scripted } from "./support.ts"
 
 const conto = Story.make({
@@ -188,6 +189,41 @@ describe("epic-stories red phase (ADR 0053)", () => {
       }
       assert.deepStrictEqual(yield* Ref.get(turns), [])
       assert.isTrue(needsRedPhase(conto))
+    })
+  )
+})
+
+describe("per-criterion evidence runs through the unit's process executor", () => {
+  it.effect("the command for each tag goes to `unit.processes`, not to a global", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeProcessExecutor()
+      const memory = yield* makeMemoryPlainFileStore()
+      const events = yield* makeCollectingFlowEvents
+      const unit: EpicUnitContext = {
+        plan,
+        stateDir: "/repo/.llm4ts/epics/e",
+        epicStateDir: "/repo/.llm4ts/epics/e",
+        workDir: "/repo",
+        appDir: ".",
+        files: memory.store,
+        events,
+        testGate: undefined,
+        processes: fake.executor
+      }
+      // Whatever the fake answers, the question is who was asked.
+      yield* Effect.exit(
+        evidenceAt(
+          { _tag: "Command", argv: ["run-one", "{tag}"] },
+          unit,
+          "/work",
+          ["[conto#1]", "[conto#2]"],
+          () => true,
+          events
+        )
+      )
+      const asked = (yield* fake.recorded).map((invocation) => invocation.argv)
+      assert.deepStrictEqual(asked[0], ["run-one", "[conto#1]"])
+      assert.isTrue(asked.every((argv) => argv[0] === "run-one"))
     })
   )
 })

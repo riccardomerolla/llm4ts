@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.20.2
+
+### Changed
+
+- The epic-stories program runs its commands (the gates, the worktree
+  setup, the test gate, the Node preflight, the red phase's per-criterion
+  command) through the `ProcessExecutor` service when one is provided, and
+  Node's own executor otherwise (ADR 0062). It used to reach for
+  `nodeProcessExecutor` directly. A policy finds the executor on
+  `EpicUnitContext.processes`. What a run does is unchanged.
+
 ## 4.20.1
 
 ### Changed

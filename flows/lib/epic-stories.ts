@@ -1,14 +1,18 @@
 // Shared core of the epic-stories flow (ADR 0013): the operator flags, the
 // story-plan generator prompt and schema, the story judge, the gate runner,
 // and seat selection. The executor itself is `@llm4ts/flow/Stories`.
+import * as Option from "effect/Option"
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import * as Clock from "effect/Clock"
+import * as Console from "effect/Console"
+import { ProcessExecutor, type ProcessExecutorShape } from "@llm4ts/core/ProcessExecutor"
 import { builtinSpecs, toolBrief } from "@llm4ts/runner/Tools"
 import { readdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import * as Effect from "effect/Effect"
-import * as Schema from "effect/Schema"
-import type { LlmServiceShape } from "@llm4ts/core/LlmService"
+import { type LlmServiceShape } from "@llm4ts/core/LlmService"
 import { TokenUsage } from "@llm4ts/core/Models"
-import { cap } from "@llm4ts/flow/Context"
+import { cap, budget } from "@llm4ts/flow/Context"
 import {
   EpicUnfinished,
   EpicCheckoutDirty,
@@ -29,30 +33,31 @@ import {
   type EpicReport,
   StoryTuning,
   type StoryTuningShape,
-  storiesOptions
+  storiesOptions,
+  implementStoriesFlow,
+  type StoriesOptions,
+  type StorySeats
 } from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingGiven } from "@llm4ts/flow/Settings"
 import { loadTranscript, nodeTranscriptFiles } from "@llm4ts/runner/Transcripts"
-import type { StoryPlan } from "@llm4ts/flow/StoryPlan"
-import { makeStoryPlanStore } from "@llm4ts/flow/StoryPlan"
+import { type StoryPlan, makeStoryPlanStore, validateStoryPlan } from "@llm4ts/flow/StoryPlan"
 import { defaultOrientationChars, orientationChars, orientationOf } from "@llm4ts/flow/Orientation"
-import * as Clock from "effect/Clock"
-import * as Console from "effect/Console"
 import { CliConnectorConfig, type ApiConnectorConfig } from "@llm4ts/core/ConnectorConfig"
-import { budget } from "@llm4ts/flow/Context"
 import { makeLocalBoardSync } from "@llm4ts/flow/BoardSync"
 import { estimatedUsageOptionsFromEnv, makeEstimatedUsageMeter } from "@llm4ts/flow/EstimatedUsage"
 import { landEpic } from "@llm4ts/flow/Landing"
-import { implementStoriesFlow, type StoriesOptions, type StorySeats } from "@llm4ts/flow/Stories"
-import { validateStoryPlan } from "@llm4ts/flow/StoryPlan"
 import {
   asReadOnly,
   nodePlainFileStore,
   nodeProcessExecutor,
   resolveFlowInput,
   runNode,
-  stage
+  stage,
+  type FlowLlmError,
+  type ReviewResult,
+  FlowAborted,
+  ScriptUsage
 } from "@llm4ts/runner"
 import {
   claude,
@@ -61,9 +66,6 @@ import {
   seatsFromEnvironment,
   withSeatSettings
 } from "@llm4ts/runner/Connectors"
-import type { FlowLlmError, ReviewResult } from "@llm4ts/runner"
-import { FlowAborted, ScriptUsage } from "@llm4ts/runner"
-
 import { verifyBlockedOn } from "./epic-stories-blocked.ts"
 import {
   chooseEpic,
@@ -77,8 +79,8 @@ import {
   roundProgress,
   type EpicSummary
 } from "./epic-stories-epics.ts"
-import type { EpicArgs } from "./epic-stories-flags.ts"
 import {
+  type EpicArgs,
   deferFindingsEnabled,
   deferredFeedback,
   epicUsage,
@@ -87,8 +89,8 @@ import {
   reviewOptions,
   taskConcurrencyOption
 } from "./epic-stories-flags.ts"
-import type { SelectedGates } from "./epic-stories-gates.ts"
 import {
+  type SelectedGates,
   appScripts,
   epicGateCommands,
   fixPromptOptions,
@@ -329,6 +331,8 @@ export interface EpicUnitContext {
   readonly testGate:
     | ((workDir: string, events?: FlowEventsShape) => Effect.Effect<ReviewResult, FlowError>)
     | undefined
+  /** What runs a command for this unit; absent, Node's own executor. */
+  readonly processes?: ProcessExecutorShape
 }
 
 /** What the planner is given; a policy's own generator reads the same. */
@@ -611,6 +615,8 @@ interface EpicProgram {
   readonly settings: EpicSettings
   readonly environment: Readonly<Record<string, string | undefined>>
   readonly files: PlainFileStoreShape
+  /** What runs the gates and the worktree setup: the `ProcessExecutor` service, Node's by default. */
+  readonly processes: ProcessExecutorShape
   /** The runner's context for the epic checkout. */
   readonly context: Parameters<Parameters<typeof runNode>[1]>[0]
   readonly events: FlowEventsShape
@@ -760,7 +766,8 @@ const landFinishedEpic = Effect.fnUntraced(function* (
     plan,
     rounds,
     settings,
-    stateDir
+    stateDir,
+    processes
   } = run
   if (options.beforeLand !== undefined) {
     yield* options.beforeLand(stateDir, files)
@@ -772,7 +779,7 @@ const landFinishedEpic = Effect.fnUntraced(function* (
     target,
     rounds: yield* landRounds(plan.epicId, target, rounds),
     keepWorktrees: flags.keepWorktrees,
-    gates: inAppDir(appDir, gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)),
+    gates: inAppDir(appDir, gatesIn(processes, events, commands, settings.gateRun)),
     system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join("\n")
   })
   // The gates' memory goes with the landed epic: baselines are
@@ -844,7 +851,8 @@ const unitRunner = Effect.fnUntraced(function* (
     plan,
     reasoningMeter,
     settings,
-    stateDir
+    stateDir,
+    processes
   } = run
   const deferring = settings.deferring
   // With a roster, the default is every coder slot it has; the flag caps it.
@@ -876,12 +884,12 @@ const unitRunner = Effect.fnUntraced(function* (
       : [
           `The application lives in ${appDir}/ — its package.json, sources and tests; the gates run there.`
         ]
-  const gates = inAppDir(appDir, gatesIn(nodeProcessExecutor, events, commands, settings.gateRun))
+  const gates = inAppDir(appDir, gatesIn(processes, events, commands, settings.gateRun))
   const testGateOf = (from: ReadonlyArray<ReadonlyArray<string>>) => {
     const testCommand = testGateCommand(from)
     return testCommand === undefined
       ? undefined
-      : inAppDir(appDir, gatesIn(nodeProcessExecutor, events, [testCommand], settings.gateRun))
+      : inAppDir(appDir, gatesIn(processes, events, [testCommand], settings.gateRun))
   }
   const testGate = testGateOf(commands)
   // A policy that deferred the test gate still gets it, to run once on its own terms.
@@ -897,7 +905,8 @@ const unitRunner = Effect.fnUntraced(function* (
     appDir,
     files,
     events,
-    testGate: unitTestGate
+    testGate: unitTestGate,
+    processes
   })
   const setupCommand = worktreeSetupCommand(environment, pack)
   const healthUrl = serverHealthUrl(localServer, environment)
@@ -968,7 +977,7 @@ const unitRunner = Effect.fnUntraced(function* (
             ...(setupCommand === undefined
               ? {}
               : {
-                  setup: inAppDir(appDir, setupIn(nodeProcessExecutor, events, setupCommand)),
+                  setup: inAppDir(appDir, setupIn(processes, events, setupCommand)),
                   setupAgent: settings.setupAgent
                 }),
             appDir,
@@ -1171,6 +1180,12 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
     // or the one epic not landed yet (`chooseEpic`); `--list` only lists.
     const given = yield* resolveFlowInput("", flags.rest)
     const files = nodePlainFileStore
+    // Commands (gates, worktree setup) run through the `ProcessExecutor`
+    // service when the caller provides one, Node's own otherwise.
+    const processes = Option.getOrElse(
+      yield* Effect.serviceOption(ProcessExecutor),
+      () => nodeProcessExecutor
+    )
     const epics = yield* listEpics(files, given.workDir)
     if (flags.list) {
       yield* Console.log(renderEpicList(epics))
@@ -1333,6 +1348,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                   rulesRoot: input.workDir
                 })
           const run: EpicProgram = {
+            processes,
             options,
             flags,
             settings,
@@ -1390,13 +1406,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           // the application pins; a mismatch is a red first story that says
           // nothing about Node. Ask now, and name both.
           if (commands.length > 0) {
-            yield* nodePreflight(
-              nodeProcessExecutor,
-              files,
-              events,
-              join(input.workDir, appDir),
-              environment
-            )
+            yield* nodePreflight(processes, files, events, join(input.workDir, appDir), environment)
           }
           if (flags.land !== undefined) {
             return yield* landFinishedEpic(run, flags.land, commands)

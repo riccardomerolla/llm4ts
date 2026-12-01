@@ -20,7 +20,8 @@ of what was built and why it differs from this plan.
 - **Phase 2:** done.
 - **Phase 3:** done. `StoryFailed.reason` is the tagged union.
 - **Phase 4:** done, except that the function-valued options are not
-  services. `StoriesOptions` has a grouped form (`storiesOptions`) and the
+  services themselves; the process executor under the gates, the setup and
+  the test gate is. `StoriesOptions` has a grouped form (`storiesOptions`) and the
   flat one is still accepted. `implementStory` is 167 lines.
 - **Phase 5:** the shell is split. The fork-facing modules are not exported
   subpaths: a saved flow resolves `./lib/` through the shell's resolve
