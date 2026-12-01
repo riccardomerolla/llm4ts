@@ -156,8 +156,13 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   typed `MissingDependency`. `Stories` is the facade and one story's
   sequence; its steps are internal modules (ADR 0062): the review, judge and
   rescue, the scheduler, a worktree's gates, the merge. A failed story's
-  `StoryOutcome.failure` (and `StoryFailed.kind`) says what stopped it:
+  `StoryFailed.reason` is a tagged error (`StoryGatesRed`,
+  `StoryJudgeNotCleared`, `StoryRescueFailed`, …) to recover by with
+  `Effect.catchReason`; `StoryOutcome.failure` records it in the report as
   `setup`, `red-phase`, `gates`, `judge`, `rescue` or `merge`.
+  `storiesOptions` builds the options from their grouped form, and
+  `StoryTuning` is a `Context.Reference` for the values a run rarely
+  changes.
 - `@llm4ts/flow/PrSummary`: structured pull-request titles and bodies.
 - `@llm4ts/flow/Judgment` (ADR 0017): what a flow does with a judgment.
   `JudgmentMode` is `observe | advise | act`, defaulting to observe whenever

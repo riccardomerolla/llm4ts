@@ -1,5 +1,43 @@
 # Changelog
 
+## 4.20.0
+
+The rest of the epic-stories refactor (ADR 0062). What a run does is
+unchanged; one public type changes.
+
+### Changed
+
+- **`StoryFailed.reason` is a tagged error, no longer a string.** It is one
+  of `StorySetupFailed`, `StoryRedPhaseFailed`, `StoryGatesRed`,
+  `StoryJudgeNotCleared`, `StoryRescueFailed`, `StoryMergeRed` or
+  `StoryStopped`, each with the old text as its `message`, so a caller
+  recovers with `Effect.catchReason("StoryFailed", "StoryJudgeNotCleared", …)`.
+  `StoryFailed.message`, the report and `StoryOutcome.failure` are
+  unchanged. **A library caller that read `reason` as a string, or built a
+  `StoryFailed` from one, must change:** read `reason.message`, and build
+  the reason with `storyFailureReason(kind, text)`. `StoryFailed.kind`,
+  added in 4.19.0 as a field, is now read from the reason and is no longer
+  passed to `make`.
+- `parseEpicArgs` reads a table of flags in one loop. Every flag reads as
+  before, and an argument that is not an epic-stories flag is still passed
+  on.
+- `implementStory` is a sequence of named steps (seat the story, set up
+  its worktree, build its gates, run its tasks, review it): 167 lines, from
+  about 1,200 before 4.19.0.
+- A side task's worktree and branch (ADR 0034) are held by a scope and
+  released however the task ends.
+
+### Added
+
+- `storiesOptions`: the executor's options from their grouped form
+  (`workspace`, `checks`, `review`, `judgment`, `tasks`, `scheduling`).
+  The flat `StoriesOptions` is still what `implementStoriesFlow` takes.
+- `StoryTuning`: a `Context.Reference` for the values a run rarely changes
+  (fix prompt, stall guard, review votes, fixer, context budget). Provide it
+  around `implementStoriesFlow`; an option of the same name wins.
+- Contributors: coverage thresholds for the story executor's modules and
+  the epic-stories shell's.
+
 ## 4.19.0
 
 epic-stories is refactored without changing what it does (ADR 0062): its

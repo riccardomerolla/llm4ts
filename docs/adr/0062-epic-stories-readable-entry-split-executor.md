@@ -45,11 +45,14 @@ from that plan.
    the registry is the decoder. A lint rule (`no-restricted-syntax` over
    the epic-stories shell and the `Stor*` modules) keeps it so.
    `EpicStoriesOptions` gains `environment`, default the process's own.
-   **The flag parser stays hand-written.** The plan moved it to
-   `effect/cli`. The flags are parsed in layers that pass what they do not
-   know down a `rest` list (`parseStoriesFlags`, `parseEpicArgs`,
-   `resolveFlowInput`), and the forks add layers of their own; a strict
-   command would refuse exactly the flags the next layer owns.
+   **The flags are a table, not an `effect/cli` command.** `parseEpicArgs`
+   reads a table of switches and valued flags in one loop, in place of
+   fourteen mutable bindings and a branch per flag. The plan moved it to
+   `effect/cli`. That module fails an argument it does not know with
+   `UnrecognizedOption` and has no pass-through, and these flags are parsed
+   in layers that hand what they do not know down a `rest` list
+   (`parseStoriesFlags`, `parseEpicArgs`, `resolveFlowInput`, and a fork's
+   own layer): a command would refuse exactly the flags the next layer owns.
 3. **Review strictness is one value.** `StoryReviewPolicy`
    (`storyReviewPolicyOf`, pure) says where the lenses run, which read a
    story, what sends it back, and what becomes of its leftovers (`defer`,
@@ -62,19 +65,27 @@ from that plan.
    - `StoryWorkspace`: a run's paths, gate baselines, findings log, lanes;
    - `StoryIntegration`: worktree, catch-up, perimeter, merge and epic gates;
    - `StoryGates`: a worktree's gates, with the frozen red tests as a `Ref`;
-   - `StoryTurns`: a coder turn and the BLOCKED_ON guard around it;
-   - `StoryTasks`: side tasks (ADR 0034) and the evidence check;
+   - `StoryTurns`: seating a story, setting up its worktree, a coder turn
+     and the BLOCKED_ON guard around it;
+   - `StoryTasks`: a story's task run from red tests to the gates after
+     side tasks (ADR 0034), and the evidence check;
    - `StoryReview`: the story review, the judge loop and the rescue;
    - `StoryScheduler`: which stories run when, and the control inbox.
      A step takes what it uses as a typed record and returns its result: the
      review returns the judge's note and what was deferred instead of
      assigning the caller's bindings. No public name changed.
-5. **A failure says what stopped the story, additively.** `StoryFailed`
-   gains an optional `kind` (`setup`, `red-phase`, `gates`, `judge`,
-   `rescue`, `merge`) and `StoryOutcome` an optional `failure`. `reason`
-   stays the string it was. The plan made `reason` a tagged union for
-   `Effect.catchReason`; `reason` is a public field and is written to the
-   report, so that change would have broken both for one idiom.
+5. **A failure carries a tagged reason.** `StoryFailed.reason` is a union
+   of tagged errors (`StorySetupFailed`, `StoryRedPhaseFailed`,
+   `StoryGatesRed`, `StoryJudgeNotCleared`, `StoryRescueFailed`,
+   `StoryMergeRed`, and `StoryStopped` for a failure read back from a
+   recorded outcome), each with the text `reason` used to be as its
+   `message`. A caller recovers with `Effect.catchReason("StoryFailed",
+"StoryJudgeNotCleared", …)`. `StoryFailed.message` is unchanged,
+   `StoryFailed.kind` reads the reason as the report's literal, and
+   `StoryOutcome.failure` records it. What is written to disk is unchanged.
+   **This breaks a library caller** that reads `reason` as a string or
+   builds a `StoryFailed` from one; nothing in this repository did outside
+   the executor and the red phase.
 6. **The shell splits along its own sections.** `flows/lib/epic-stories.ts`
    keeps the program and re-exports `epic-stories-flags`, `-epics`,
    `-seats`, `-blocked`, `-plan`, `-refine`, `-judge`, `-setup` and
@@ -96,12 +107,33 @@ from that plan.
    that would have put a flow's program and a hundred names into a package
    whose rule is to stay thin, to solve what a few lines of resolver solve.
 
+9. **Options have a grouped form.** `storiesOptions` builds the executor's
+   options from `workspace`, `checks`, `review`, `judgment`, `tasks` and
+   `scheduling`, and the program calls the executor that way. The flat
+   `StoriesOptions` stays what `implementStoriesFlow` takes, so no caller
+   changes.
+10. **Tuning is provided, not threaded.** `StoryTuning` is a
+    `Context.Reference` for what a run rarely changes (the fix prompt, the
+    stall guard, the review votes, the fixer, the context budget). The
+    program provides it around the executor; an option of the same name
+    wins.
+11. **A side task's worktree is held by a scope.** It is acquired with
+    `Effect.acquireRelease`, released when the task merges, hands back,
+    fails or is interrupted. A story's own worktree is not: it outlives the
+    run on purpose, which is how a rerun resumes.
+12. **Coverage is held per set of modules.** `vitest.config.ts` adds
+    thresholds for `packages/flow/src/Stor*.ts` and
+    `flows/lib/epic-stories-*.ts`, a little under where this left them.
+
 ## Consequences
 
-- `Stories.ts` is 779 lines, from 3,138. `implementStory` is about 400
-  lines, from about 1,200, and has no mutable binding left. The largest
-  module is `StoriesModel` at 997 lines, all declarations.
-- `flows/lib/epic-stories.ts` is 1,256 lines, from 3,056.
+- `Stories.ts` is 530 lines, from 3,138. `implementStory` is 167 lines,
+  from about 1,200: it seats the story, sets up the worktree, builds the
+  gates, runs the tasks, reviews, and writes what was deferred, each a
+  named call. It has no mutable binding left.
+- `flows/lib/epic-stories.ts` is 1,285 lines, from 3,056. `runEpicStories`
+  is still one long program; choosing the unit, landing and the deferred
+  round are named steps inside it.
 - A project with its own `@llm4ts/*` pins still has to copy `flows/lib`
   beside a saved flow: the fallback is not registered there, on purpose.
 - The executor's steps take records of a dozen fields. That is the honest
@@ -109,17 +141,24 @@ from that plan.
 
 ## Not decided here
 
-Left from the plan, each because it changes a public type or needs its own
-evidence:
+Three things the plan asked for are not built, each for a reason that needs
+the owner's word before it changes:
 
-- Grouping `StoriesOptions` (42 fields) by concern, and turning its
-  function-valued options into `Context.Service`s with layers.
-- Tuning values (stall, fix prompt, context budget) as
-  `Context.Reference`s.
-- Worktrees acquired with `Effect.acquireRelease`.
-- Splitting `implementStory` further, and `runEpicStories` into phases a
-  fork calls one by one.
-- Per-file coverage thresholds for the executor and the shell.
+- **Fork-facing modules as exported subpaths** (plan, phase 5). Decision 8
+  reaches the same end, a saved flow that runs, without them. Moving the
+  program into `@llm4ts/runner` is still open if a fork should be able to
+  import it by package name.
+- **`effect/cli` for the flags** (plan, phase 1). Decision 2 says why it
+  does not fit while flags are layered. It would fit after one command
+  declares every layer's flags, which changes how a fork adds its own.
+- **`Context.Service`s for the function-valued options** (plan, phase 4):
+  the story gates, the worktree setup, the test gate, the story judge. Each
+  is built per unit from that unit's plan, state folder and events, so a
+  layer would be rebuilt per unit, which is what an option already is.
+
+Also open:
+
+- `runEpicStories` as phases a fork calls one by one.
 - The repository's `pnpm typecheck` does not run the Effect language
   service's diagnostics, locally or in CI, because nothing patches the
   compiler (`pnpm effect:patch` is not part of install). Patched, it
