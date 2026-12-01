@@ -16,4 +16,8 @@ import { runEpicStories } from "./lib/epic-stories.ts"
 
 const flags = parseDraftFlags(process.argv.slice(2))
 
-runFlowMain(runEpicStories({ ...epicDraftOptions(flags), argv: flags.argv }))
+// epic-stories' program, with epic-draft's policy in place of its bar: what
+// `epicDraftOptions` returns is the whole difference between the two flows.
+runFlowMain(
+  runEpicStories({ ...epicDraftOptions(flags), argv: flags.argv, environment: process.env })
+)

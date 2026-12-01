@@ -16,6 +16,7 @@ runFlowMain(
   runEpicStories({
     storyJudge: boardJudgeFactory,
     judgmentFromEnvironment: true,
-    judgmentLog: true
+    judgmentLog: true,
+    environment: process.env
   })
 )

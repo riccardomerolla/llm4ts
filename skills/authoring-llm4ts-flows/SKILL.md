@@ -19,6 +19,9 @@ copies.
   built-in flow (`implement`, `sdd`, `issue-pr`, `epic-stories`, `epic-mvp`, ...).
   An epic flow with its own policy runs on `runEpicStories` with an
   `EpicStoriesOptions` policy (see `flows/lib/epic-mvp.ts`), not a copy of it.
+  Start from `llm4ts view epic-stories > .llm4ts/flows/<name>.ts`: the entry
+  names what a story is held to and lists the run's steps, and the saved
+  copy runs as it is (ADR 0062).
 - NOT for running an existing flow on a task: that is the `using-llm4ts`
   skill. NOT for modernization packs and kits: that is
   `authoring-llm4ts-packs`.

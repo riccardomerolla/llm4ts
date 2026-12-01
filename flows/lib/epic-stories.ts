@@ -741,85 +741,95 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               : yield* applyApprovedRetros(files, retroState, retroPlan, events, Date.now(), {
                   rulesRoot: input.workDir
                 })
-          // The unit the executor works on: the epic's plan, or one refine round.
-          // Same branch, seats, gates and judge; its own plan and state folder.
-          let unit = {
-            plan: action._tag === "RunPlan" && applied !== undefined ? applied.plan : plan,
-            stateDir,
-            label: `Epic: ${plan.epicId}`
-          }
-          if (action._tag === "RunRound") {
-            const open = rounds.find((round) => round.round === action.round)
-            if (open?.plan !== undefined) {
-              unit = {
-                plan: applied?.plan ?? open.plan,
-                stateDir: open.stateDir,
-                label: `Epic: ${plan.epicId} · round ${open.round}`
+          /**
+           * The unit the executor works on: the epic's plan, an open refine
+           * round, or a round planned now. Same branch, seats, gates and
+           * judge; its own plan and state folder. Nothing when a round was
+           * only planned, or could not be.
+           */
+          const chooseUnit = Effect.gen(function* () {
+            if (action._tag === "RunRound") {
+              const open = rounds.find((round) => round.round === action.round)
+              if (open?.plan !== undefined) {
+                yield* events.publish(
+                  Info.make({
+                    message: `refine round ${open.round}: ${open.merged}/${open.plan.stories.length} stories merged; finishing it`
+                  })
+                )
+                return {
+                  plan: applied?.plan ?? open.plan,
+                  stateDir: open.stateDir,
+                  label: `Epic: ${plan.epicId} · round ${open.round}`
+                }
               }
-              yield* events.publish(
-                Info.make({
-                  message: `refine round ${open.round}: ${open.merged}/${open.plan.stories.length} stories merged; finishing it`
-                })
-              )
             }
-          }
-          if (action._tag === "PlanRound") {
-            // The planner reads the code as the person tried it: the epic
-            // branch, with nothing uncommitted carried over onto it.
-            const stray = statusPaths(yield* context.git.status)
-            if (stray.length > 0) {
-              return yield* EpicCheckoutDirty.make({ checkout: input.workDir, paths: stray })
-            }
-            yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
-            const roundBrief = yield* files.read(join(stateDir, "brief.md"))
-            const planned = yield* stage(
-              events,
-              `refine round ${action.round} plan`,
-              planRound({
-                files,
-                reasoning: reasoningMeter.service,
+            if (action._tag === "PlanRound") {
+              // The planner reads the code as the person tried it: the epic
+              // branch, with nothing uncommitted carried over onto it.
+              const stray = statusPaths(yield* context.git.status)
+              if (stray.length > 0) {
+                return yield* EpicCheckoutDirty.make({ checkout: input.workDir, paths: stray })
+              }
+              yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
+              const roundBrief = yield* files.read(join(stateDir, "brief.md"))
+              const planned = yield* stage(
                 events,
-                stateDir,
-                epicId: plan.epicId,
-                round: action.round,
-                feedback,
-                guidance,
-                plans: [
-                  plan,
-                  ...rounds.flatMap((round) => (round.plan === undefined ? [] : [round.plan]))
-                ],
-                ...(roundBrief === undefined ? {} : { brief: roundBrief }),
-                ...(orientation === undefined ? {} : { orientation }),
-                git: context.git
-              })
-            )
-            for (const left of planned.notPlanned) {
-              yield* events.publish(
-                Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
-              )
-            }
-            if (planned.plan === undefined) {
-              yield* events.publish(
-                Info.make({
-                  message: `refine round ${action.round}: no feedback item could be planned; answer the questions above and run --refine again`
+                `refine round ${action.round} plan`,
+                planRound({
+                  files,
+                  reasoning: reasoningMeter.service,
+                  events,
+                  stateDir,
+                  epicId: plan.epicId,
+                  round: action.round,
+                  feedback,
+                  guidance,
+                  plans: [
+                    plan,
+                    ...rounds.flatMap((round) => (round.plan === undefined ? [] : [round.plan]))
+                  ],
+                  ...(roundBrief === undefined ? {} : { brief: roundBrief }),
+                  ...(orientation === undefined ? {} : { orientation }),
+                  git: context.git
                 })
               )
-              return
+              for (const left of planned.notPlanned) {
+                yield* events.publish(
+                  Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
+                )
+              }
+              if (planned.plan === undefined) {
+                yield* events.publish(
+                  Info.make({
+                    message: `refine round ${action.round}: no feedback item could be planned; answer the questions above and run --refine again`
+                  })
+                )
+                return undefined
+              }
+              const dir = roundDir(stateDir, action.round)
+              yield* events.publish(
+                Info.make({
+                  message: `refine round ${action.round}: ${planned.plan.stories.length} follow-up stories at ${join(dir, "plan.md")} (edit and rerun to re-plan)${planned.notPlanned.length === 0 ? "" : `; ${planned.notPlanned.length} item(s) not planned, listed in ${join(dir, "not-planned.md")}`}`
+                })
+              )
+              if (flags.planOnly) {
+                return undefined
+              }
+              return {
+                plan: planned.plan,
+                stateDir: dir,
+                label: `Epic: ${plan.epicId} · round ${action.round}`
+              }
             }
-            const dir = roundDir(stateDir, action.round)
-            yield* events.publish(
-              Info.make({
-                message: `refine round ${action.round}: ${planned.plan.stories.length} follow-up stories at ${join(dir, "plan.md")} (edit and rerun to re-plan)${planned.notPlanned.length === 0 ? "" : `; ${planned.notPlanned.length} item(s) not planned, listed in ${join(dir, "not-planned.md")}`}`
-              })
-            )
-            if (flags.planOnly) {
-              return
+            return {
+              plan: action._tag === "RunPlan" && applied !== undefined ? applied.plan : plan,
+              stateDir,
+              label: `Epic: ${plan.epicId}`
             }
-            unit = {
-              plan: planned.plan,
-              stateDir: dir,
-              label: `Epic: ${plan.epicId} · round ${action.round}`
-            }
+          })
+          const unit = yield* chooseUnit
+          if (unit === undefined) {
+            return
           }
           // Setup and gates run where the application is, in every checkout.
           if (appDir !== ".") {

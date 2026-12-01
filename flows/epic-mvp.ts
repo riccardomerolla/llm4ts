@@ -20,4 +20,12 @@ import { runEpicStories } from "./lib/epic-stories.ts"
 
 const flags = parseMvpFlags(process.argv.slice(2))
 
-runFlowMain(runEpicStories({ ...epicMvpOptions(flags, process.env), argv: flags.argv }))
+// epic-stories' program, with epic-mvp's policy in place of its bar: what
+// `epicMvpOptions` returns is the whole difference between the two flows.
+runFlowMain(
+  runEpicStories({
+    ...epicMvpOptions(flags, process.env),
+    argv: flags.argv,
+    environment: process.env
+  })
+)
