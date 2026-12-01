@@ -10,17 +10,14 @@ import type * as Scope from "effect/Scope"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
 import { makeChat } from "./Chat.ts"
-import { implementPlanFlow } from "./Flow.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
 import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
 import { Info } from "./FlowEvents.ts"
 import { enforcePerimeter } from "./Perimeter.ts"
-import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
-import { Plan, Task } from "./Plan.ts"
+import { loadVersioned, saveVersioned } from "./Persistence.ts"
 import { stage } from "./PlanExecution.ts"
 import type { ReviewResult } from "./Review.ts"
-import { applyTriage, loadRepoReviewRules } from "./Review.ts"
-import { asideTaskRunner, makeEvidenceCheck } from "./StoryTasks.ts"
+import { makeEvidenceCheck, runStoryTasks } from "./StoryTasks.ts"
 import { scheduleStories } from "./StoryScheduler.ts"
 import { makeStoryWorkspace } from "./StoryWorkspace.ts"
 import { makeStoryIntegration } from "./StoryIntegration.ts"
@@ -37,27 +34,18 @@ import {
   withTuning,
   StoryStateVersion,
   StoryState,
-  RedTestsVersion,
-  RedTests,
-  redTestsPath,
   EpicReportVersion,
   StoryOutcome,
   EpicReport,
   renderEpicReport,
   perimeterRules,
   gateRules,
-  startingCodeOf,
   storyPrompt,
-  redTestsNote,
-  defaultPlanTasks,
-  planWithinPerimeter,
   watchForBlockedOn,
   deferredPath,
   reviewStatePath,
-  deferredLine,
   setupRecoveryPrompt,
   join,
-  defaultContextChars,
   issueLines,
   failed,
   type StorySeats,
@@ -138,16 +126,12 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
   const workspace = makeStoryWorkspace({ context, options, files, events })
   const {
     statePath,
-    planPath,
     judgePath,
     reviewCacheDir,
-    notesPath,
     gateCommands,
-    rootsOf,
     ensureBaseline,
     appendFindings,
     emptyTree,
-    revisionTitle,
     epicCheckoutClean,
     laneOf
   } = workspace
@@ -250,8 +234,6 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       lane: laneOf(story),
       appendFindings
     })
-    /** Findings left for a follow-up round (ADR 0031), written when the story finishes. */
-    const deferred: Array<string> = []
     const prompt = storyPrompt(story)
 
     // Catch up before setup: the epic may have changed the manifest too.
@@ -332,80 +314,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     // How strictly this story is reviewed, decided once (ADR 0031, 0044, 0061).
     const policy = storyReviewPolicyOf(story, options)
 
-    /** A revision task on the story's own plan, run by the task loop like any other. */
-    const appendRevision = (subject: string, lead: string, verdict: ReviewResult) =>
-      Effect.gen(function* () {
-        const store = makePlanStore(files)
-        const current = yield* store.load(planPath(story))
-        if (current === undefined) {
-          return
-        }
-        const number = current.tasks.filter((task) => revisionTitle.test(task.title)).length + 1
-        yield* store.save(
-          planPath(story),
-          Plan.make({
-            ...current,
-            tasks: [
-              ...current.tasks,
-              Task.make({
-                title: `Revision ${number}: ${subject}`,
-                description: [
-                  lead,
-                  "Close these gaps without weakening any test and without leaving your owned paths:",
-                  issueLines(verdict)
-                ].join("\n")
-              })
-            ]
-          })
-        )
-      })
-
-    // Test-first (ADR 0042): the red tests before any task is planned, once.
-    // A story whose task plan exists already ran it, or predates it.
-    if (
-      options.redPhase !== undefined &&
-      (yield* Ref.get(redTests)) === undefined &&
-      (yield* files.read(planPath(story))) === undefined
-    ) {
-      const red = yield* stage(
-        laneOf(story),
-        `story ${story.id}: red tests`,
-        options.redPhase(story, watchedSeats, state.worktree, system, laneOf(story))
-      )
-      if ((yield* git.uncommittedFiles).length > 0) {
-        yield* git.commitAll(`${story.id}: red tests`)
-      }
-      const written = RedTests.make({
-        frozen: [...red.frozen],
-        commit: yield* git.checkpoint,
-        parked: [...red.parked]
-      })
-      yield* Ref.set(redTests, written)
-      yield* saveVersioned(
-        files,
-        redTestsPath(options.stateDir, story.id),
-        RedTestsVersion,
-        RedTests,
-        written
-      )
-    }
-
-    const frozenTests = (yield* Ref.get(redTests))?.frozen ?? []
-    const planTasks = options.planTasks ?? defaultPlanTasks
-    // Taken after catch-up and setup: the code as the first task finds it.
-    const startingCode = yield* startingCodeOf(
-      story,
-      git,
-      files,
-      state.worktree,
-      options.contextChars ?? defaultContextChars
-    )
-    const taskSystem = [system, startingCode]
-      .filter((part): part is string => part !== undefined)
-      .join("\n\n")
-    /** Tasks merged in from beside the held coder this run: the story's gates rerun after them. */
-    const mergedAside = yield* Ref.make(0)
-    const runAside = asideTaskRunner({
+    // The red tests, the task split, the task loop and what follows a red merge.
+    const tasks = yield* runStoryTasks({
       story,
       plan,
       state,
@@ -416,124 +326,27 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       lane: laneOf(story),
       extra,
       contractProfile,
-      startingCode,
       gatesAt,
-      rootsOf,
       storyBaseline,
-      mergedAside
+      files,
+      epicBranch,
+      workspace,
+      policy,
+      prompt,
+      redTests,
+      storyContext,
+      watchedSeats,
+      system,
+      taskConcurrency,
+      mergeRevisions,
+      mergeFailure,
+      checkEvidence,
+      guarded,
+      gates,
+      triage
     })
-    const implementTasks = implementPlanFlow(storyContext, {
-      store: makePlanStore(files),
-      planPath: planPath(story),
-      plan: planWithinPerimeter(
-        plan,
-        story,
-        (text) =>
-          stage(
-            laneOf(story),
-            `story ${story.id}: plan tasks`,
-            planTasks(watchedSeats, story, text)
-          ),
-        [prompt, ...redTestsNote(frozenTests)].join("\n"),
-        laneOf(story)
-      ),
-      system: taskSystem,
-      chatPerTask: true,
-      ...(taskConcurrency > 1
-        ? { parallel: { concurrency: taskConcurrency, aside: runAside } }
-        : {}),
-      carry: {
-        read: files.read(notesPath(story)),
-        write: (notes) => files.writeAtomic(notesPath(story), notes)
-      },
-      checkoutBranch: false,
-      lint: gates,
-      triage,
-      ...(options.fix === undefined ? {} : { fix: options.fix }),
-      // A story's final state is judged and gated downstream (judge round,
-      // perimeter check, epic gates), so a task the coder finds already
-      // satisfied — without saying the exact sentinel — must not sink the
-      // story: the option exists for pipelines shaped like this one.
-      noopTaskPolicy: "complete",
-      // A lens's answer is kept beside the task and diff it answered, so a
-      // rerun over the same change asks nothing; every round is written to
-      // the story's findings log for people to read.
-      // Reviewing per story (ADR 0044), a task runs on its gates alone.
-      ...(policy.at === "story"
-        ? { reviewers: [] }
-        : { reviewCache: { files, dir: reviewCacheDir(story) } }),
-      onReview: (task, round, result, settled) =>
-        Effect.gen(function* () {
-          // A settled round's leftovers are deferred, not dropped: when the
-          // rounds ran out, blocking ones too, since the task commits anyway.
-          const left = settled && policy.leftovers === "defer" ? result.issues : []
-          for (const issue of left) {
-            deferred.push(deferredLine(`review "${task.title}"`, issue))
-          }
-          yield* appendFindings(
-            story,
-            `review "${task.title}" round ${round} — ${
-              result.isClean ? "clean" : `${result.issues.length} issue(s)`
-            }${settled ? (left.length === 0 ? "" : ", deferred") : ", fixing"}`,
-            result
-          )
-        }),
-      onTaskReply: (task, _reply, trailer, startedAt) => checkEvidence(task, trailer, startedAt),
-      // The repository's own review rules ride along as one extra lens
-      // (ADR 0027 decision 9), read from the epic checkout.
-      ...(policy.at === "story" ? {} : { repoRules: loadRepoReviewRules(files, context.workDir) }),
-      ...(options.votes === undefined ? {} : { votes: options.votes }),
-      ...(options.fixer === undefined ? {} : { fixer: options.fixer }),
-      ...(options.stall === undefined ? {} : { stall: options.stall }),
-      ...(policy.at === "story" || policy.taskLenses === undefined
-        ? {}
-        : { reviewers: policy.taskLenses }),
-      ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
-      ...(policy.settle === "blocking" ? { settle: policy.settle } : {})
-    })
-    if (mergeFailure !== undefined) {
-      // The tasks run again: what the story review remembered no longer holds.
-      yield* files.remove(reviewStatePath(options.stateDir, story.id))
-      // The branch already caught up with the epic above: the gates in the
-      // worktree now see the combination that was red after the merge.
-      yield* appendRevision(
-        "make the epic gates green after merging",
-        [
-          `The story "${story.title}" was merged into ${epicBranch} and the epic's gates went red, so the merge was undone.`,
-          `Your branch now includes everything merged into ${epicBranch} since you started: the failures`,
-          "come from your change combined with that work. Fix them on your side."
-        ].join("\n"),
-        mergeFailure
-      )
-    }
-    yield* guarded(implementTasks, implementTasks)
-    // Tasks merged in from beside the held coder were each green alone: the
-    // story's gates now run on them together, and red goes back to the
-    // story's coder as a revision, as a red epic merge does (ADR 0034).
-    for (let revision = 0; (yield* Ref.getAndSet(mergedAside, 0)) > 0; revision += 1) {
-      const reported = yield* Ref.make<ReadonlySet<string>>(new Set())
-      const together = yield* stage(
-        laneOf(story),
-        `story ${story.id}: gates after parallel tasks`,
-        Effect.flatMap(gates, (result) => applyTriage(result, triage, laneOf(story), reported))
-      )
-      if (together.isClean) {
-        break
-      }
-      if (revision >= mergeRevisions) {
-        return yield* failed(
-          story,
-          "gates",
-          `its gates are red with its parallel tasks merged together:\n${issueLines(together)}`
-        )
-      }
-      yield* appendRevision(
-        "make the story gates green after merging its parallel tasks",
-        `Tasks of the story "${story.title}" ran at the same time and were merged together; the gates are red on the result.`,
-        together
-      )
-      yield* guarded(implementTasks, implementTasks)
-    }
+    const { appendRevision, runTasks } = tasks
+    const deferred = tasks.deferred
 
     // Other stories may have merged while this one ran: judge the branch
     // against the epic as it is now.
@@ -564,7 +377,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       reviewCacheDir: reviewCacheDir(story),
       appendFindings,
       appendRevision,
-      runTasks: guarded(implementTasks, implementTasks),
+      runTasks,
       fixTurn: (text) => guarded(coderTurn(text), Effect.void),
       catchUp: catchUp(story, git),
       repairPerimeter
