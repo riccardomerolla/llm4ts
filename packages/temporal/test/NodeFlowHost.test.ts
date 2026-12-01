@@ -13,9 +13,12 @@ const { writeFileSync } = require("node:fs")
 const child = spawn(process.execPath, ["-e", "process.on('SIGINT', () => process.exit(130)); setInterval(() => {}, 1000)"], { stdio: "ignore" })
 writeFileSync(process.env.OUT, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), child: child.pid, marker: process.env.MARKER }))
 // Like \`llm4ts run\`: the interrupt is for the process it started, in its group.
-let interrupted = false
-process.on("SIGINT", () => { interrupted = true })
-child.once("exit", () => process.exit(interrupted ? 130 : 1))
+// The child's exit says whether the interrupt reached it: its own handler's
+// 130, or the signal itself when it arrived before that handler was set.
+// This process's own SIGINT may be delivered after the child's exit event,
+// so it is not what decides.
+process.on("SIGINT", () => {})
+child.once("exit", (code, signal) => process.exit(code === 130 || signal === "SIGINT" ? 130 : 1))
 setInterval(() => {}, 1000)
 `
 
