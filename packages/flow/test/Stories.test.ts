@@ -3046,6 +3046,273 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       })
   )
 
+  // The order a story's stages run in is what several ADRs rest on (0027,
+  // 0032, 0034, 0044, 0054, 0061): a step moved by a refactor shows here.
+  describe("the order of a story's stages", () => {
+    const stagesOf = (
+      seat: LlmServiceShape,
+      overrides: Partial<StoriesOptions>,
+      plan: StoryPlan = single,
+      rescuer?: LlmServiceShape
+    ) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness()
+        const base = yield* makeContext(harness)
+        const events = yield* makeCollectingFlowEvents
+        const context: FlowContextShape = {
+          ...base,
+          events,
+          reviewers: [seat],
+          ...(rescuer === undefined ? {} : { rescuer })
+        }
+        const options = yield* makeOptions(harness, plan, context, {
+          reviewers: [lensOf("a")],
+          reviewAt: "story",
+          ...overrides
+        })
+        const report = yield* implementStoriesFlow(context, options)
+        const stages = (yield* events.recorded).flatMap((event) =>
+          event._tag === "StageStarted" ? [event.stage] : []
+        )
+        return { status: report.stories[0]?.status, stages, git: yield* Ref.get(harness.log) }
+      })
+
+    const cases: ReadonlyArray<{
+      readonly name: string
+      readonly run: Effect.Effect<
+        {
+          readonly status: string | undefined
+          readonly stages: ReadonlyArray<string>
+          readonly git: ReadonlyArray<string>
+        },
+        FlowError
+      >
+      readonly status: string
+      readonly stages: ReadonlyArray<string>
+      /** The harness's git log, the story's worktree path left out. */
+      readonly git: ReadonlyArray<string>
+    }> = [
+      {
+        name: "clean",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(lensSeat({}, prompts), { judge: () => Effect.succeed(clean) })
+        ),
+        status: "done",
+        stages: ["epic branch", "story a", "story a: plan tasks", "a task", "story a: review"],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "one fix round",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(lensSeat({ a: [finding("bug")] }, prompts), {
+            judge: () => Effect.succeed(clean)
+          })
+        ),
+        status: "done",
+        stages: ["epic branch", "story a", "story a: plan tasks", "a task", "story a: review"],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "commit:a: story review fixes",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "rounds out, a last revision",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(lensSeat({ a: [finding("still slow")] }, prompts, true), { reviewRounds: 2 })
+        ),
+        status: "done",
+        stages: [
+          "epic branch",
+          "story a",
+          "story a: plan tasks",
+          "a task",
+          "story a: review",
+          "Revision 1: close the review's open findings"
+        ],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "commit:a: story review fixes",
+          "commit:a: Revision 1: close the review's open findings",
+          "catch-up:epic/single:theirs",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "judge never clears, no rescuer",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(lensSeat({}, prompts), {
+            reviewRounds: 2,
+            judge: () => Effect.succeed(red("never good enough"))
+          })
+        ),
+        status: "failed",
+        stages: ["epic branch", "story a", "story a: plan tasks", "a task", "story a: review"],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "commit:a: story review fixes"
+        ]
+      },
+      {
+        name: "rescued",
+        run: Effect.gen(function* () {
+          const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+          const turns = yield* Ref.make(0)
+          return yield* stagesOf(
+            lensSeat({}, prompts),
+            {
+              reviewRounds: 2,
+              rescue: true,
+              judge: () =>
+                Effect.map(Ref.get(turns), (n) => (n === 0 ? red("never good enough") : clean))
+            },
+            single,
+            scriptedCoder(turns, () => "fixed")
+          )
+        }),
+        status: "done",
+        stages: [
+          "epic branch",
+          "story a",
+          "story a: plan tasks",
+          "a task",
+          "story a: review",
+          "story a: rescue"
+        ],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "commit:a: story review fixes",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "deferring",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(
+            lensSeat(
+              { a: [{ issues: [{ severity: "Warning", title: "slow" }], summary: "" }] },
+              prompts,
+              true
+            ),
+            { deferNonBlocking: true, judge: () => Effect.succeed(clean) }
+          )
+        ),
+        status: "done",
+        stages: ["epic branch", "story a", "story a: plan tasks", "a task", "story a: review"],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "foundation",
+        run: Effect.flatMap(Ref.make<ReadonlyArray<string>>([]), (prompts) =>
+          stagesOf(
+            lensSeat({}, prompts),
+            { judge: () => Effect.succeed(clean) },
+            StoryPlan.make({
+              epicId: "single",
+              epic: "One story.",
+              stories: [Story.make({ ...story("a"), kind: "foundation" })]
+            })
+          )
+        ),
+        status: "done",
+        stages: ["epic branch", "story a", "story a: plan tasks", "a task", "story a: review"],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "merge:story/single/a"
+        ]
+      },
+      {
+        name: "task review, one judge revision",
+        run: Effect.gen(function* () {
+          const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+          const verdicts = yield* Ref.make(0)
+          return yield* stagesOf(lensSeat({}, prompts), {
+            reviewAt: "task",
+            judge: () =>
+              Effect.map(
+                Ref.getAndUpdate(verdicts, (n) => n + 1),
+                (n) => (n === 0 ? red("route missing") : clean)
+              )
+          })
+        }),
+        status: "done",
+        stages: [
+          "epic branch",
+          "story a",
+          "story a: plan tasks",
+          "a task",
+          "Revision 1: close the judge's findings"
+        ],
+        git: [
+          "checkout:epic/single",
+          "worktree-new:story/single/a@epic/single->/repo/.llm4ts/worktrees/a",
+          "seats:a",
+          "catch-up:epic/single:theirs",
+          "commit:a: a task",
+          "catch-up:epic/single:theirs",
+          "commit:a: Revision 1: close the judge's findings",
+          "catch-up:epic/single:theirs",
+          "merge:story/single/a"
+        ]
+      }
+    ]
+
+    for (const item of cases) {
+      it.effect(item.name, () =>
+        Effect.gen(function* () {
+          const seen = yield* item.run
+          assert.strictEqual(seen.status, item.status)
+          assert.deepStrictEqual(seen.stages, item.stages)
+          assert.deepStrictEqual(
+            seen.git.map((entry) => entry.replace("/repo/.llm4ts/worktrees/a:", "")),
+            item.git
+          )
+        })
+      )
+    }
+  })
+
   it.effect("an empty diff is judged on its owned code, with no lens", () =>
     Effect.gen(function* () {
       const prompts = yield* Ref.make<ReadonlyArray<string>>([])
