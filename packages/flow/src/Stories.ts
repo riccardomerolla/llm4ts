@@ -77,15 +77,13 @@ import {
   ReviewIssue,
   ReviewResult,
   applyTriage,
-  isBlocking,
   loadRepoReviewRules,
-  foundationLenses,
-  minimalReviewers,
   reviewAndFixLoop,
   nonBlockingIssues,
   type FixPromptOptions,
   type GateTriageOptions
 } from "./Review.ts"
+import { clears, holdsBack, storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import {
   type OracleRules,
   checkOracle,
@@ -1088,8 +1086,6 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
   const mergeRevisions = Math.max(0, options.mergeRevisions ?? 1)
   // Parallel tasks are opt-in (ADR 0034 amendment): one coder per story unless asked.
   const taskConcurrency = Math.max(1, options.taskConcurrency ?? 1)
-  const deferring = options.deferNonBlocking === true
-  const reviewAtStory = options.reviewAt === "story"
   const reviewRounds = Math.max(1, options.reviewRounds ?? 3)
   const statePath = (story: Story): string => join(options.stateDir, `stories/${story.id}.json`)
   const planPath = (story: Story): string => join(options.stateDir, `stories/${story.id}.plan.md`)
@@ -1791,10 +1787,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       yield* git.commitAll(`${story.id}: put paths outside the perimeter back`)
     })
 
-    // A foundation story (ADR 0061) scaffolds and configures: one lens reads
-    // it, and only a blocking finding sends it back for another round.
-    const foundation = story.kind === "foundation"
-    const lenient = deferring || foundation
+    // How strictly this story is reviewed, decided once (ADR 0031, 0044, 0061).
+    const policy = storyReviewPolicyOf(story, options)
 
     /** A revision task on the story's own plan, run by the task loop like any other. */
     const appendRevision = (subject: string, lead: string, verdict: ReviewResult) =>
@@ -2043,14 +2037,14 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       // rerun over the same change asks nothing; every round is written to
       // the story's findings log for people to read.
       // Reviewing per story (ADR 0044), a task runs on its gates alone.
-      ...(reviewAtStory
+      ...(policy.at === "story"
         ? { reviewers: [] }
         : { reviewCache: { files, dir: reviewCacheDir(story) } }),
       onReview: (task, round, result, settled) =>
         Effect.gen(function* () {
           // A settled round's leftovers are deferred, not dropped: when the
           // rounds ran out, blocking ones too, since the task commits anyway.
-          const left = settled && deferring ? result.issues : []
+          const left = settled && policy.leftovers === "defer" ? result.issues : []
           for (const issue of left) {
             deferred.push(deferredLine(`review "${task.title}"`, issue))
           }
@@ -2065,19 +2059,15 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       onTaskReply: (task, _reply, trailer, startedAt) => checkEvidence(task, trailer, startedAt),
       // The repository's own review rules ride along as one extra lens
       // (ADR 0027 decision 9), read from the epic checkout.
-      ...(reviewAtStory ? {} : { repoRules: loadRepoReviewRules(files, context.workDir) }),
+      ...(policy.at === "story" ? {} : { repoRules: loadRepoReviewRules(files, context.workDir) }),
       ...(options.votes === undefined ? {} : { votes: options.votes }),
       ...(options.fixer === undefined ? {} : { fixer: options.fixer }),
       ...(options.stall === undefined ? {} : { stall: options.stall }),
-      ...(reviewAtStory
+      ...(policy.at === "story" || policy.taskLenses === undefined
         ? {}
-        : foundation
-          ? { reviewers: foundationLenses(options.reviewers ?? minimalReviewers) }
-          : options.reviewers === undefined
-            ? {}
-            : { reviewers: options.reviewers }),
+        : { reviewers: policy.taskLenses }),
       ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
-      ...(lenient ? { settle: "blocking" as const } : {})
+      ...(policy.settle === "blocking" ? { settle: policy.settle } : {})
     })
     if (mergeFailure !== undefined) {
       // The tasks run again: what the story review remembered no longer holds.
@@ -2317,7 +2307,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
           return "gates green after a rescue"
         }
         const { verdict } = yield* judgeOnce(options.judge, round)
-        if (!verdict.isClean && !(lenient && !verdict.issues.some(isBlocking))) {
+        if (!clears(policy, verdict)) {
           return yield* failed(
             story,
             `${why}; judge not cleared after a rescue:\n${issueLines(verdict)}`
@@ -2341,11 +2331,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       Effect.gen(function* () {
         const statePath = reviewStatePath(options.stateDir, story.id)
         const repoRules = yield* loadRepoReviewRules(files, context.workDir)
-        const roster = options.reviewers ?? minimalReviewers
-        const lenses = [
-          ...(foundation ? foundationLenses(roster) : roster),
-          ...(repoRules === undefined ? [] : [repoRules])
-        ]
+        const lenses = [...policy.lenses, ...(repoRules === undefined ? [] : [repoRules])]
         const judge = options.judge
         const latest = yield* Ref.make<ReviewResult | undefined>(undefined)
         const lastStanding = yield* Ref.make<ReviewResult | undefined>(undefined)
@@ -2387,7 +2373,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
           lint: gates,
           triage,
           maxRounds: reviewRounds,
-          ...(lenient ? { settle: "blocking" as const } : {}),
+          ...(policy.settle === "blocking" ? { settle: policy.settle } : {}),
           ...(options.fix === undefined ? {} : { fix: options.fix }),
           cache: { files, dir: reviewCacheDir(story) },
           fixWith: (prompt) =>
@@ -2461,7 +2447,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         // lens is a gate's (target gates, oracle, perimeter, frozen tests).
         const gateOpen = reviewed.filter((issue) => issue.lens === undefined)
         const judgeOpen = reviewed.filter(
-          (issue) => issue.lens === "judge" && (!lenient || isBlocking(issue))
+          (issue) => issue.lens === "judge" && holdsBack(policy, issue)
         )
         const roundsRan = `${rounds} story review round${rounds === 1 ? "" : "s"}`
         const rescued =
@@ -2488,9 +2474,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
             )}`
           )
         }
-        const judgeLeft = left.filter(
-          (issue) => issue.lens === "judge" && (!lenient || isBlocking(issue))
-        )
+        const judgeLeft = left.filter((issue) => issue.lens === "judge" && holdsBack(policy, issue))
         if (judgeLeft.length > 0) {
           return yield* failed(
             story,
@@ -2499,24 +2483,28 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
             )}`
           )
         }
-        const waiting = deferring ? left : []
+        const waiting = policy.leftovers === "defer" ? left : []
         for (const issue of waiting) {
           deferred.push(deferredLine("story review", issue))
         }
         // A foundation story's non-blocking findings are carried whoever raised them.
-        const carried = deferring
-          ? []
-          : left.filter((issue) => foundation || issue.lens !== "judge")
+        const carried =
+          policy.leftovers === "defer"
+            ? []
+            : left.filter((issue) => policy.leftovers === "carry" || issue.lens !== "judge")
         // Rounds that ran out still owe a fix (ADR 0061): what the lenses left
         // open becomes one last revision task, run and gated by the task loop
         // like a retro's, and is not reviewed again. Info findings and a
         // foundation story's leftovers are only logged.
-        const owed = foundation ? [] : carried.filter((issue) => issue.severity !== "Info")
+        const owed =
+          policy.leftovers === "revise" ? carried.filter((issue) => issue.severity !== "Info") : []
         const logged = carried.filter((issue) => !owed.includes(issue))
         if (logged.length > 0) {
           yield* appendFindings(
             story,
-            foundation ? "carried: foundation story" : "carried: review rounds ran out",
+            policy.leftovers === "carry"
+              ? "carried: foundation story"
+              : "carried: review rounds ran out",
             ReviewResult.make({ issues: logged })
           )
         }
@@ -2544,8 +2532,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
 
     let judgeNote: string | undefined
     let inPlace = false
-    const storyDiff = reviewAtStory ? yield* git.diffVsBase(epicBranch) : ""
-    if (reviewAtStory && storyDiff.trim().length > 0) {
+    const storyDiff = policy.at === "story" ? yield* git.diffVsBase(epicBranch) : ""
+    if (policy.at === "story" && storyDiff.trim().length > 0) {
       judgeNote = yield* stage(laneOf(story), `story ${story.id}: review`, reviewStory())
     } else if (options.judge !== undefined) {
       const judge = options.judge
@@ -2553,7 +2541,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         const { verdict, empty } = yield* judgeOnce(judge, round)
         // Deferring, a verdict with nothing blocking clears: what it found
         // waits for the follow-up round instead of another revision.
-        if (verdict.isClean || (lenient && !verdict.issues.some(isBlocking))) {
+        if (clears(policy, verdict)) {
           const waiting = nonBlockingIssues(verdict)
           for (const issue of waiting) {
             deferred.push(deferredLine(`judge round ${round}`, issue))
@@ -2593,7 +2581,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
 
     const changed = yield* git.changedFilesVsBase(epicBranch)
     yield* enforcePerimeter(changed, story)
-    if (deferring) {
+    if (policy.leftovers === "defer") {
       // A merge revision adds to what the story's first run deferred.
       if (mergeFailure !== undefined) {
         const earlier = yield* files.read(deferredPath(options.stateDir, story.id))
