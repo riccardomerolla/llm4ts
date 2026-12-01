@@ -1,5 +1,36 @@
 # Changelog
 
+## 4.18.0
+
+epic-stories reviews a scaffolding story lightly, and a story review closes
+the findings it raises (ADR 0061).
+
+### Added
+
+- **Foundation stories.** The planner can mark a story `"kind":
+"foundation"` when it scaffolds the project and holds no business logic:
+  build files, configuration, CI, folder layout. Such a story has no red
+  phase, the judge does not hold it to `tests` or hold its configuration
+  files (YAML, JSON, XML, properties) to the house rules for source code,
+  only the correctness lens reads it, and only a Critical finding sends it
+  back for another round. Its gates are unchanged. Add or remove the field
+  in `plan.md` to correct the planner. A plan written earlier restarts no
+  story.
+
+### Changed
+
+- **The story judge re-checks its own findings.** From its second verdict
+  in a story review it is shown what it found before, and marks a dimension
+  down only for a finding still present or a problem the fix introduced. It
+  used to judge the whole diff afresh every round.
+- **Findings left open when the review rounds run out get fixed.** With the
+  judge cleared and Critical or Warning lens findings still open, they
+  become one last `Revision n` task on the story's plan, run by the task
+  loop on the story's gates. The story then merges; that revision is not
+  reviewed again, and `<id>.findings.md` says so. They used to be logged as
+  `carried` and left. Info findings are still only carried, and a run with
+  `--defer-findings` is unchanged.
+
 ## 4.17.0
 
 The Antigravity (`agy`) connector, checked against agy 1.5.17 with real
