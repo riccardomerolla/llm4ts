@@ -8,36 +8,81 @@
 //   llm4ts run epic-stories --repo ~/demo/portal -- --defer-tests "…" # missing tests become debt
 //   llm4ts run epic-stories --repo ~/demo/portal -- --harden --epic <id> # plan that debt as a round
 //
-// The reasoning seat (LLM4TS_REASONER, default claude) splits the epic,
-// reviews every task and judges every story; the coder seat (LLM4TS_CODER,
-// default pi) implements; LLM4TS_CODER_MODEL / LLM4TS_REASONING_MODEL pick
-// their models (pi: "provider/model"). The story plan is persisted under
-// .llm4ts/epics/<epic-id>/plan.md BEFORE any coder runs, and an existing
-// file wins over regeneration — editing it is the approval and the re-plan
-// path. Stories run in worktrees BESIDE the repository (<repo>.worktrees/
-// <epic-id>/<story-id>, LLM4TS_WORKTREE_ROOT to move them) under
-// --concurrency (default 3); a failed story puts its dependents on hold
-// (--fail-fast stops instead). The epic branch is left in place; the board
-// and the report under .llm4ts/epics/<epic-id>/ carry ESTIMATED usage
-// figures (ADR 0013).
-// Transcripts (what each seat was told and answered) are ON by default for
-// this flow — LLM4TS_TRANSCRIPT=off turns them off — and --land compacts them
-// (shape kept, content removed) rather than deleting them (ADR 0025).
-// With --defer-tests the judge's tests score is never a finding and what it
-// excused is written to debt.md; --harden plans that debt (ADR 0045).
-// Test-first by default (ADR 0053): before a story's tasks are planned, its
-// coder writes one test per acceptance criterion, the test gate proves them
-// red, and they are frozen; --no-test-first (LLM4TS_TEST_FIRST=off) skips it.
-// A story its last round would fail gets one rescue turn by the judge's
-// agent, with write access, before it fails (ADR 0054); --no-rescue
-// (LLM4TS_RESCUE=off) fails it at once.
+// This file is the flow: what a story is held to is chosen below, and the
+// run's steps are listed where the program starts. To fork it, save it under
+// .llm4ts/flows/ (`llm4ts view epic-stories > .llm4ts/flows/my-epic.ts`) and
+// change what is passed to `runEpicStories`; `flows/README.md` has every
+// flag and setting, and `epicUsage` prints them on a wrong flag.
+//
+// Seats: LLM4TS_REASONER (default claude) splits the epic, reviews and
+// judges; LLM4TS_CODER (default pi) implements. State is under
+// .llm4ts/epics/<epic-id>/; worktrees are beside the repository.
 import * as Effect from "effect/Effect"
 import { runFlowMain } from "@llm4ts/runner"
-import { epicStoriesOptions, parseStoriesFlags } from "./lib/debt.ts"
-import { runEpicStories } from "./lib/epic-stories.ts"
+import {
+  hardenAfterUnit,
+  hardenFeedback,
+  parseStoriesFlags,
+  testsDebtAfterUnit
+} from "./lib/debt.ts"
+import {
+  deferringTestsJudge,
+  rubricStoryJudge,
+  runEpicStories,
+  type EpicStoriesOptions
+} from "./lib/epic-stories.ts"
+import { storiesTestFirst } from "./lib/red-phase.ts"
 
-runFlowMain(
-  Effect.flatMap(parseStoriesFlags(process.argv.slice(2), process.env), (flags) =>
-    runEpicStories({ ...epicStoriesOptions(flags), argv: flags.argv })
-  )
-)
+const program = Effect.gen(function* () {
+  // The one place this flow reads the process: its flags and its settings.
+  const flags = yield* parseStoriesFlags(process.argv.slice(2), process.env)
+
+  // What a story is held to. The flow's three modes differ only here.
+  const bar: EpicStoriesOptions = flags.harden
+    ? // --harden: the epic's open debt, planned as a refine round under the full bar.
+      {
+        storyJudge: rubricStoryJudge,
+        refineFeedback: hardenFeedback,
+        afterUnit: hardenAfterUnit
+      }
+    : flags.deferTests
+      ? // --defer-tests: `tests` is scored, never a finding; what it excused goes to debt.md.
+        {
+          storyJudge: deferringTestsJudge,
+          stories: () => ({ judgeBar: "defer-tests" }),
+          afterUnit: testsDebtAfterUnit
+        }
+      : // Default: the rubric judge over provides, scope, house-style and tests,
+        // with each story's red tests written before its tasks (ADR 0053).
+        {
+          storyJudge: rubricStoryJudge,
+          ...(flags.testFirst ? { stories: storiesTestFirst(flags.testEvidence) } : {})
+        }
+
+  // The run, in order. Each step is a stage on screen and a span in the trace.
+  //
+  //   1. story plan       The reasoning seat splits the epic into stories with owned
+  //                       paths and dependencies. It is written to plan.md before any
+  //                       coder runs; editing that file is the approval (--plan-only).
+  //   2. approved retros  What an `epic-retro` proposed and a person ticked is applied.
+  //   3. each story       In its own worktree, as soon as its dependencies merged, up to
+  //                       --concurrency at once:
+  //                         red tests → plan tasks → tasks, the gates after each →
+  //                         story review and judge (--review-rounds) → rescue →
+  //                         merge into the epic branch, the epic gates on the result.
+  //                       A story marked `kind: "foundation"` skips the red tests and is
+  //                       reviewed lightly (ADR 0061). A failed story holds its dependents.
+  //   4. report           report.md and the board; with --defer-findings, what was
+  //                       deferred is planned and run as one refine round.
+  //
+  // --refine plans a follow-up round from feedback; --land merges the finished epic.
+  yield* runEpicStories({
+    ...bar,
+    // The judge's agent takes the coder's seat for one turn before a story fails (ADR 0054).
+    rescue: flags.rescue,
+    argv: flags.argv,
+    environment: process.env
+  })
+})
+
+runFlowMain(program)

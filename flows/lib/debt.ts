@@ -227,7 +227,11 @@ export const parseStoriesFlags = (
     }
   })
 
-/** epic-stories' policy for its flags: the rubric judge, excusing tests, or hardening; then the rescue. */
+/**
+ * epic-stories' policy for its flags: the rubric judge, excusing tests, or
+ * hardening; then the rescue. `flows/epic-stories.ts` spells the same choice
+ * out in the open; this is it as a value, for a flow that wants it whole.
+ */
 export const epicStoriesOptions = (flags: StoriesFlags): EpicStoriesOptions => {
   const policy: EpicStoriesOptions = flags.harden
     ? hardenOptions

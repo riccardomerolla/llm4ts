@@ -199,6 +199,29 @@ describe("epic-stories smoke", () => {
   )
 
   it(
+    "--defer-findings: non-blocking findings wait, then run as one refine round",
+    () => {
+      const warned =
+        "() => JSON.stringify({ scores: ['provides', 'scope', 'house-style', 'tests'].map((name) => ({ name, score: name === 'house-style' ? 1 : 2, reasoning: 'a house rule is bent' })) })"
+      const fixture = start(warned)
+      const result = run(fixture, ["--no-test-first", "--defer-findings"])
+      assert.strictEqual(result.status, 0, failureReport("defer", result))
+      // The epic's two stories merge with their finding deferred, one verdict each.
+      assert.include(result.stdout, "2 done, 0 failed, 0 waiting", failureReport("defer", result))
+      assert.include(result.stdout, "refine round 1 plan (deferred findings)")
+      assert.include(result.stdout, "round 1: 1 done, 0 failed, 0 waiting")
+      const dir = epicDir(fixture)
+      assert.include(readFileSync(join(dir, "stories", "alpha.deferred.md"), "utf8"), "house-style")
+      const ran = calls(fixture)
+      assert.strictEqual(count(ran, "refine"), 1)
+      assert.strictEqual(count(ran, "judge"), 3)
+      // The round's own deferral is listed, never planned again.
+      assert.isTrue(existsSync(join(dir, "rounds", "1", "stories", "r1-gamma.deferred.md")))
+    },
+    timeout
+  )
+
+  it(
     "test-first by default: red tests before the tasks, except for a foundation story",
     () => {
       const fixture = start(undefined, true)

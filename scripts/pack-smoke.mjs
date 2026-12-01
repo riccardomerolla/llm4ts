@@ -5,7 +5,15 @@
  * of the workspace src aliases used by tests. Run after `pnpm build`.
  */
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -268,6 +276,32 @@ console.log(
     throw new Error(`installed built-in flow did not launch: ${launch}`)
   }
   console.log("pack smoke: installed built-in flow launched from node_modules")
+
+  // A built-in flow saved from `llm4ts view` runs from a project that has no
+  // @llm4ts packages of its own: its `./lib/` imports fall back to the
+  // shell's flows/lib (ADR 0062). The project is outside this install, so
+  // nothing resolves by walking up into its node_modules.
+  const forkDir = mkdtempSync(path.join(tmpdir(), "llm4ts-pack-smoke-fork-"))
+  try {
+    const bin = path.join(workDir, "node_modules", ".bin", "llm4ts")
+    const env = { ...process.env, XDG_CONFIG_HOME: path.join(forkDir, "xdg-config") }
+    mkdirSync(path.join(forkDir, ".llm4ts", "flows"), { recursive: true })
+    writeFileSync(
+      path.join(forkDir, ".llm4ts", "flows", "my-epic.ts"),
+      run(bin, ["view", "epic-stories"], { cwd: forkDir, env })
+    )
+    const listed = run(bin, ["run", "my-epic", "--", "--list"], {
+      cwd: forkDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"]
+    })
+    if (!listed.includes("no epics in this repository yet")) {
+      throw new Error(`a saved copy of epic-stories did not run: ${listed}`)
+    }
+    console.log("pack smoke: a flow saved from `view epic-stories` ran in a bare project")
+  } finally {
+    rmSync(forkDir, { recursive: true, force: true })
+  }
 
   // The installed shell serves the watch --web page (ADR 0051): its bundle,
   // its fonts and its frames, then detaches cleanly on Ctrl-C.

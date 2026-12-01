@@ -853,62 +853,66 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               environment
             )
           }
-          if (flags.land !== undefined) {
-            if (options.beforeLand !== undefined) {
-              yield* options.beforeLand(stateDir, files)
-            }
-            const landed = yield* landEpic(context, {
-              plan,
-              files,
-              stateDir,
-              target: flags.land,
-              rounds: yield* landRounds(plan.epicId, flags.land, rounds),
-              keepWorktrees: flags.keepWorktrees,
-              gates: inAppDir(
-                appDir,
-                gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
-              ),
-              system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join(
-                "\n"
+          // `--land`: the finished epic onto its target, then its artifacts compacted.
+          const landFinishedEpic = (target: string) =>
+            Effect.gen(function* () {
+              if (options.beforeLand !== undefined) {
+                yield* options.beforeLand(stateDir, files)
+              }
+              const landed = yield* landEpic(context, {
+                plan,
+                files,
+                stateDir,
+                target,
+                rounds: yield* landRounds(plan.epicId, target, rounds),
+                keepWorktrees: flags.keepWorktrees,
+                gates: inAppDir(
+                  appDir,
+                  gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
+                ),
+                system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join(
+                  "\n"
+                )
+              })
+              // The gates' memory goes with the landed epic: baselines are
+              // reproducible, logs keep only their failing lines (ADR 0027).
+              const gateArtifacts = yield* compactGateArtifacts(
+                files,
+                stateDir,
+                plan.stories.map((story) => story.id),
+                commands
+              )
+              if (gateArtifacts.baselines > 0 || gateArtifacts.logs > 0) {
+                yield* events.publish(
+                  Info.make({
+                    message: `epic ${plan.epicId}: removed ${gateArtifacts.baselines} gate baseline file(s), compacted ${gateArtifacts.logs} gate log(s) to their failing lines`
+                  })
+                )
+              }
+              // The epic's earlier runs' transcripts go with it; this run's may still be read.
+              const earlier = (yield* readEpicRuns(files, stateDir))
+                .map((run) => run.runId)
+                .filter((runId) => runId !== context.trace?.runId)
+              const compacted = yield* compactTranscripts(input.workDir, earlier)
+              if (compacted.runs > 0) {
+                yield* events.publish(
+                  Info.make({
+                    message:
+                      `epic ${plan.epicId}: compacted ${compacted.runs} run transcript(s) (shape kept, content removed)` +
+                      (compacted.unreadable === 0
+                        ? ""
+                        : `; ${compacted.unreadable} unreadable line(s) dropped`)
+                  })
+                )
+              }
+              yield* events.publish(
+                Info.make({
+                  message: `epic ${plan.epicId}: landed on ${landed.target}${landed.conflicts.length === 0 ? "" : ` (${landed.conflicts.length} conflicted file(s) resolved in ${landed.rounds} round(s))`}`
+                })
               )
             })
-            // The gates' memory goes with the landed epic: baselines are
-            // reproducible, logs keep only their failing lines (ADR 0027).
-            const gateArtifacts = yield* compactGateArtifacts(
-              files,
-              stateDir,
-              plan.stories.map((story) => story.id),
-              commands
-            )
-            if (gateArtifacts.baselines > 0 || gateArtifacts.logs > 0) {
-              yield* events.publish(
-                Info.make({
-                  message: `epic ${plan.epicId}: removed ${gateArtifacts.baselines} gate baseline file(s), compacted ${gateArtifacts.logs} gate log(s) to their failing lines`
-                })
-              )
-            }
-            // The epic's earlier runs' transcripts go with it; this run's may still be read.
-            const earlier = (yield* readEpicRuns(files, stateDir))
-              .map((run) => run.runId)
-              .filter((runId) => runId !== context.trace?.runId)
-            const compacted = yield* compactTranscripts(input.workDir, earlier)
-            if (compacted.runs > 0) {
-              yield* events.publish(
-                Info.make({
-                  message:
-                    `epic ${plan.epicId}: compacted ${compacted.runs} run transcript(s) (shape kept, content removed)` +
-                    (compacted.unreadable === 0
-                      ? ""
-                      : `; ${compacted.unreadable} unreadable line(s) dropped`)
-                })
-              )
-            }
-            yield* events.publish(
-              Info.make({
-                message: `epic ${plan.epicId}: landed on ${landed.target}${landed.conflicts.length === 0 ? "" : ` (${landed.conflicts.length} conflicted file(s) resolved in ${landed.rounds} round(s))`}`
-              })
-            )
-            return
+          if (flags.land !== undefined) {
+            return yield* landFinishedEpic(flags.land)
           }
           const deferring = settings.deferring
           // With a roster, the default is every coder slot it has; the flag caps it.
@@ -1118,89 +1122,94 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           if (!deferring) {
             return yield* unfinished(unit, report)
           }
-          // Deferred findings (ADR 0031) become one refine round once the
-          // epic's own stories are all merged. A round's own deferrals are
-          // listed, never planned again, so the follow-up cannot loop.
-          const feedbackText = yield* deferredFeedback(files, unit.stateDir, unit.plan)
-          if (feedbackText === undefined) {
-            return yield* unfinished(unit, report)
-          }
-          const settledPlan = report.count("failed") === 0 && report.count("waiting") === 0
-          if (unit.stateDir !== stateDir || !settledPlan) {
-            yield* events.publish(
-              Info.make({
-                message: `${unit.label.replace("Epic: ", "epic ")}: findings deferred in ${join(unit.stateDir, "stories")}/*.deferred.md${
-                  unit.stateDir === stateDir
-                    ? "; they become a refine round once every story is merged"
-                    : "; pass them to --refine if they still matter"
-                }`
-              })
-            )
-            return yield* unfinished(unit, report)
-          }
-          const stray = statusPaths(yield* context.git.status)
-          if (stray.length > 0) {
-            yield* events.publish(
-              Info.make({
-                message: `deferred findings not planned: the epic checkout has uncommitted changes (${stray.join(", ")}); commit or discard them, then pass ${join(stateDir, "stories")}/*.deferred.md to --refine`
-              })
-            )
-            return
-          }
-          yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
-          const followUp = rounds.length + 1
-          const roundBrief = yield* files.read(join(stateDir, "brief.md"))
-          const planned = yield* stage(
-            events,
-            `refine round ${followUp} plan (deferred findings)`,
-            planRound({
-              files,
-              reasoning: reasoningMeter.service,
+          /**
+           * Deferred findings (ADR 0031) become one refine round once the
+           * epic's own stories are all merged. A round's own deferrals are
+           * listed, never planned again, so the follow-up cannot loop.
+           */
+          const runDeferredRound = Effect.gen(function* () {
+            const feedbackText = yield* deferredFeedback(files, unit.stateDir, unit.plan)
+            if (feedbackText === undefined) {
+              return yield* unfinished(unit, report)
+            }
+            const settledPlan = report.count("failed") === 0 && report.count("waiting") === 0
+            if (unit.stateDir !== stateDir || !settledPlan) {
+              yield* events.publish(
+                Info.make({
+                  message: `${unit.label.replace("Epic: ", "epic ")}: findings deferred in ${join(unit.stateDir, "stories")}/*.deferred.md${
+                    unit.stateDir === stateDir
+                      ? "; they become a refine round once every story is merged"
+                      : "; pass them to --refine if they still matter"
+                  }`
+                })
+              )
+              return yield* unfinished(unit, report)
+            }
+            const stray = statusPaths(yield* context.git.status)
+            if (stray.length > 0) {
+              yield* events.publish(
+                Info.make({
+                  message: `deferred findings not planned: the epic checkout has uncommitted changes (${stray.join(", ")}); commit or discard them, then pass ${join(stateDir, "stories")}/*.deferred.md to --refine`
+                })
+              )
+              return
+            }
+            yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
+            const followUp = rounds.length + 1
+            const roundBrief = yield* files.read(join(stateDir, "brief.md"))
+            const planned = yield* stage(
               events,
-              stateDir,
-              epicId: plan.epicId,
-              round: followUp,
-              feedback: feedbackText,
-              guidance,
-              plans: [unit.plan],
-              ...(roundBrief === undefined ? {} : { brief: roundBrief }),
-              ...(orientation === undefined ? {} : { orientation }),
-              git: context.git
-            })
-          )
-          for (const left of planned.notPlanned) {
-            yield* events.publish(
-              Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
-            )
-          }
-          if (planned.plan === undefined) {
-            yield* events.publish(
-              Info.make({
-                message: `refine round ${followUp}: no deferred finding needed a story; nothing to run`
+              `refine round ${followUp} plan (deferred findings)`,
+              planRound({
+                files,
+                reasoning: reasoningMeter.service,
+                events,
+                stateDir,
+                epicId: plan.epicId,
+                round: followUp,
+                feedback: feedbackText,
+                guidance,
+                plans: [unit.plan],
+                ...(roundBrief === undefined ? {} : { brief: roundBrief }),
+                ...(orientation === undefined ? {} : { orientation }),
+                git: context.git
               })
             )
-            return
-          }
-          const roundUnit = {
-            plan: planned.plan,
-            stateDir: roundDir(stateDir, followUp),
-            label: `Epic: ${plan.epicId} · round ${followUp}`
-          }
-          yield* events.publish(
-            Info.make({
-              message: `refine round ${followUp}: ${planned.plan.stories.length} follow-up stories from deferred findings at ${join(roundUnit.stateDir, "plan.md")}`
-            })
-          )
-          const roundReport = yield* runUnit(roundUnit)
-          yield* summarize(roundUnit, roundReport)
-          if (options.afterUnit !== undefined) {
-            yield* options.afterUnit(unitContext(roundUnit), roundReport)
-          }
-          const roundHint = retroHint(roundReport, input.workDir, epicId)
-          if (roundHint !== undefined) {
-            yield* events.publish(Info.make({ message: roundHint }))
-          }
-          yield* unfinished(roundUnit, roundReport)
+            for (const left of planned.notPlanned) {
+              yield* events.publish(
+                Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
+              )
+            }
+            if (planned.plan === undefined) {
+              yield* events.publish(
+                Info.make({
+                  message: `refine round ${followUp}: no deferred finding needed a story; nothing to run`
+                })
+              )
+              return
+            }
+            const roundUnit = {
+              plan: planned.plan,
+              stateDir: roundDir(stateDir, followUp),
+              label: `Epic: ${plan.epicId} · round ${followUp}`
+            }
+            yield* events.publish(
+              Info.make({
+                message: `refine round ${followUp}: ${planned.plan.stories.length} follow-up stories from deferred findings at ${join(roundUnit.stateDir, "plan.md")}`
+              })
+            )
+            const roundReport = yield* runUnit(roundUnit)
+            yield* summarize(roundUnit, roundReport)
+            if (options.afterUnit !== undefined) {
+              yield* options.afterUnit(unitContext(roundUnit), roundReport)
+            }
+            const roundHint = retroHint(roundReport, input.workDir, epicId)
+            if (roundHint !== undefined) {
+              yield* events.publish(Info.make({ message: roundHint }))
+            }
+            yield* unfinished(roundUnit, roundReport)
+          })
+          return yield* runDeferredRound
         })
     )
   })
