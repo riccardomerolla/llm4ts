@@ -12,7 +12,6 @@ import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
 import { makeChat } from "./Chat.ts"
 import { implementPlanFlow } from "./Flow.ts"
-import { storyGateLogDir } from "./Gates.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
 import {
   describeFlowError,
@@ -23,25 +22,18 @@ import {
 } from "./FlowError.ts"
 import { EvidenceChecked, Info } from "./FlowEvents.ts"
 import { withTimedRole } from "./Timing.ts"
-import { type GitToolShape } from "./GitTool.ts"
-import { enforcePerimeter, isWithinPerimeter, perimeterGate, taskOwnsGate } from "./Perimeter.ts"
+import { enforcePerimeter, isWithinPerimeter } from "./Perimeter.ts"
 import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Plan, Task } from "./Plan.ts"
 import { stage } from "./PlanExecution.ts"
-import {
-  ReviewIssue,
-  ReviewResult,
-  applyTriage,
-  loadRepoReviewRules,
-  type GateTriageOptions
-} from "./Review.ts"
+import { ReviewResult, applyTriage, loadRepoReviewRules } from "./Review.ts"
 import { asideTaskRunner } from "./StoryTasks.ts"
 import { scheduleStories } from "./StoryScheduler.ts"
 import { makeStoryWorkspace } from "./StoryWorkspace.ts"
 import { makeStoryIntegration } from "./StoryIntegration.ts"
+import { makeStoryGates } from "./StoryGates.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
-import { checkOracle, defaultOracleRules, parseUnifiedDiff } from "./OracleGuard.ts"
 import { withContract, type ContractProfile } from "./AutonomyContract.ts"
 import { fabricatedStatusIssues, unverifiedClaims } from "./Evidence.ts"
 import type { Trailer } from "./CarriedNotes.ts"
@@ -54,7 +46,6 @@ import {
   RedTestsVersion,
   RedTests,
   redTestsPath,
-  frozenTestsGate,
   EpicReportVersion,
   StoryOutcome,
   EpicReport,
@@ -75,7 +66,6 @@ import {
   setupRecoveryPrompt,
   join,
   defaultContextChars,
-  combined,
   issueLines,
   failed,
   type StorySeats,
@@ -353,121 +343,17 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
 
     // The target's gates plus the perimeter: a stray path is a gate failure
     // the task review loop hands back to the coder before anything commits.
-    // The epic head this worktree started from: what the story may inherit.
-    const storyBase = yield* git.checkpoint
-    const storyBaseline = ensureBaseline(
-      storyBase,
-      options.gates(state.worktree, laneOf(story)),
-      state.worktree
-    )
-    // The oracle guard over the story's whole change against the epic:
-    // committed on the branch and uncommitted in the worktree (ADR 0027).
-    const oracleGate = (
-      target: ReviewResult,
-      where: GitToolShape = git
-    ): Effect.Effect<ReviewResult, FlowError> =>
-      story.testsChange
-        ? Effect.succeed(ReviewResult.make({ issues: [] }))
-        : Effect.gen(function* () {
-            const committed = yield* where.diffVsBase(epicBranch)
-            const uncommitted = yield* where.diffAll
-            const base =
-              gateCommands === undefined ? undefined : (yield* storyBaseline)?.passedCount
-            const issues = checkOracle(
-              parseUnifiedDiff(`${committed}\n${uncommitted}`),
-              { base, current: target.passed },
-              options.oracleRules ?? defaultOracleRules,
-              false
-            )
-            return ReviewResult.make({ issues, summary: issues.length === 0 ? "" : "oracle guard" })
-          })
-    // The red phase's tests, once written (ADR 0042): frozen for every later change.
-    let redTests = yield* loadVersioned(
+    const { storyBaseline, gatesAt, gates, triage, redTests } = yield* makeStoryGates({
+      story,
+      state,
+      git,
+      options,
       files,
-      redTestsPath(options.stateDir, story.id),
-      RedTestsVersion,
-      RedTests
-    )
-    /**
-     * The gates in a worktree of the story: the target's, the story's
-     * perimeter, the oracle guard and — for a task run aside — the paths the
-     * task said it owns, against the story branch it started from.
-     */
-    const gatesAt = (
-      workDir: string,
-      where: GitToolShape,
-      logDir: string,
-      task?: { readonly owns: ReadonlyArray<string>; readonly from: string }
-    ): Effect.Effect<ReviewResult, FlowError> =>
-      Effect.gen(function* () {
-        const target = yield* options.gates(workDir, laneOf(story), { files, dir: logDir })
-        const changed = yield* perimeterNow(story, where)
-        const owned =
-          task === undefined || task.owns.length === 0
-            ? ReviewResult.make({ issues: [] })
-            : taskOwnsGate(
-                [
-                  ...new Set([
-                    ...(yield* where.changedFilesVsBase(task.from)),
-                    ...(yield* where.uncommittedFiles)
-                  ])
-                ],
-                task.owns
-              )
-        const frozen =
-          redTests === undefined
-            ? ReviewResult.make({ issues: [] })
-            : frozenTestsGate(
-                [
-                  ...(yield* where.changedFilesVsBase(redTests.commit)),
-                  ...(yield* where.uncommittedFiles)
-                ],
-                redTests.frozen
-              )
-        return combined(
-          combined(
-            combined(
-              combined(
-                target,
-                perimeterGate([...changed.sharedReadOnly, ...changed.outside], story)
-              ),
-              yield* oracleGate(target, where)
-            ),
-            owned
-          ),
-          frozen
-        )
-      })
-    const gates = gatesAt(state.worktree, git, storyGateLogDir(options.stateDir, story.id))
-    const triage: GateTriageOptions = {
-      baseline: storyBaseline,
-      roots: rootsOf(state.worktree),
-      ...(options.testGate === undefined
-        ? {}
-        : { rerunTest: options.testGate(state.worktree, laneOf(story)) })
-    }
-    if (gateCommands !== undefined) {
-      // Recorded here, before the first task, so the lane says what the time goes to.
-      const baseline = yield* stage(
-        laneOf(story),
-        `story ${story.id}: baseline gates`,
-        storyBaseline
-      )
-      const inherited = baseline?.failingLines ?? []
-      if (inherited.length > 0) {
-        inheritedByStory.set(story.id, inherited)
-        yield* appendFindings(
-          story,
-          "gate failures inherited from the base (not charged to this story)",
-          ReviewResult.make({
-            issues: inherited.map((line) =>
-              ReviewIssue.make({ severity: "Info", title: line, description: "", origin: "base" })
-            ),
-            summary: ""
-          })
-        )
-      }
-    }
+      epicBranch,
+      workspace,
+      perimeterNow,
+      inheritedByStory
+    })
 
     const coderTurn = (text: string): Effect.Effect<string, FlowError> =>
       Effect.flatMap(makeChat(storyContext.coder, { system, events, agent: "coder" }), (chat) =>
@@ -616,7 +502,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     // A story whose task plan exists already ran it, or predates it.
     if (
       options.redPhase !== undefined &&
-      redTests === undefined &&
+      (yield* Ref.get(redTests)) === undefined &&
       (yield* files.read(planPath(story))) === undefined
     ) {
       const red = yield* stage(
@@ -627,20 +513,22 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       if ((yield* git.uncommittedFiles).length > 0) {
         yield* git.commitAll(`${story.id}: red tests`)
       }
-      redTests = RedTests.make({
+      const written = RedTests.make({
         frozen: [...red.frozen],
         commit: yield* git.checkpoint,
         parked: [...red.parked]
       })
+      yield* Ref.set(redTests, written)
       yield* saveVersioned(
         files,
         redTestsPath(options.stateDir, story.id),
         RedTestsVersion,
         RedTests,
-        redTests
+        written
       )
     }
 
+    const frozenTests = (yield* Ref.get(redTests))?.frozen ?? []
     const planTasks = options.planTasks ?? defaultPlanTasks
     // Taken after catch-up and setup: the code as the first task finds it.
     const startingCode = yield* startingCodeOf(
@@ -684,7 +572,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
             `story ${story.id}: plan tasks`,
             planTasks(watchedSeats, story, text)
           ),
-        [prompt, ...redTestsNote(redTests?.frozen ?? [])].join("\n"),
+        [prompt, ...redTestsNote(frozenTests)].join("\n"),
         laneOf(story)
       ),
       system: taskSystem,
