@@ -6,30 +6,35 @@ Written by the agent that did the work, on 2026-12-01, for the owner to
 accept or correct. The text below this section is the plan as first
 written and is unchanged.
 
-Released in 4.19.0 through 4.21.0.
+**Every phase is done**, released in 4.19.0 through 4.22.0.
 `docs/adr/0062-epic-stories-readable-entry-split-executor.md` is the record
-of what was built and why it differs from this plan.
+of what was built. Where the result differs from the wording below:
 
-- **Phase 0:** done as six end-to-end smokes and a stage-order test, not
-  in-process characterisation tests. Coverage is held per set of modules,
-  not per file at the floors named below.
+- **Phase 0:** done. The safety net is six end-to-end smokes and a
+  stage-order test, in place of in-process characterisation tests, and
+  coverage is held per set of modules, not per file at the floors named
+  below.
 - **Phase 0b:** done (Effect 4.1.7, released in 4.18.1).
-- **Phase 1:** done. The flags are an `effect/cli` command; arguments are
-  split first so that one of another layer is still passed on. The run's
-  settings are `EpicSettings`; the name `EpicRun` below was already taken.
+- **Phase 1:** done. The flags are an `effect/cli` command; the arguments
+  are split first, so that one of another layer is still passed on. The
+  run's settings are `EpicSettings`; the name `EpicRun` was already taken.
 - **Phase 2:** done.
 - **Phase 3:** done. `StoryFailed.reason` is the tagged union.
-- **Phase 4:** done, except that the function-valued options are not
-  services themselves; the process executor under the gates, the setup and
-  the test gate is. `StoriesOptions` has a grouped form (`storiesOptions`) and the
-  flat one is still accepted. `implementStory` is 167 lines.
+- **Phase 4:** done. The gates, the test gate, the worktree setup and the
+  judge are services. `StoriesOptions` has a grouped form
+  (`storiesOptions`) and the flat one is still accepted. `implementStory`
+  is 167 lines.
 - **Phase 5:** done. The program is `@llm4ts/runner/EpicStories`, with
   `EpicStoriesDebt` and `EpicStoriesRedPhase`; `flows/lib` re-exports them.
-- **Phase 6:** done. `runEpicStories` is a sequence of named phases.
+- **Phase 6:** done. `runEpicStories` is a sequence of named phases, and a
+  flow saved from `view epic-stories` runs.
 - **Phase 7:** done (ADR 0062, `docs/api.md`, guide 04, `flows/README.md`).
 
-**Left as an option, on purpose:** the function-valued options are not
-services themselves. The ADR's "Not decided here" says why.
+The three "Decisions for the owner" were taken as recommended: the
+fork-facing modules are in `@llm4ts/runner`; `view` prints the source and
+no outline; the flat `StoriesOptions` stays accepted beside the grouped
+form. `StoryFailed.reason` changed type in a minor release (4.20.0), with
+the break named in the changelog.
 
 ## Why
 

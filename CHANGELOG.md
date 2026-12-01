@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.22.0
+
+The epic-stories refactor is complete (ADR 0062). What a run does is
+unchanged.
+
+### Added
+
+- **The executor's replaceable dependencies are services.**
+  `StoryGateRunner`, `StoryTestGate`, `StoryWorktreeSetup` and `StoryJudge`
+  from `@llm4ts/flow/Stories`, each with a `Live` layer over the function a
+  flow has (`StoryGateRunnerLive(run)`, …) and, for the gates and the
+  judge, a `Noop`. `implementStoriesFlow` reads a service only for what
+  its options leave unset: an option of the same name still wins, and no
+  caller changes.
+- `gates` may be left out of the options when `StoryGateRunner` is
+  provided. A run with no gates at all stops before any story starts.
+
+### Changed
+
+- The epic-stories program provides the gates, the test gate, the worktree
+  setup and each unit's judge as layers around the executor, in place of
+  options.
+
 ## 4.21.0
 
 The last two items of the epic-stories refactor (ADR 0062). What a run does

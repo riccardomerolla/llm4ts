@@ -134,7 +134,17 @@ from that plan.
     phase's per-criterion command take the executor the caller provides
     (`EpicUnitContext.processes` for a policy), Node's own otherwise. The
     program no longer reaches for `nodeProcessExecutor` directly.
-13. **Coverage is held per set of modules.** `vitest.config.ts` adds
+13. **What the executor runs but does not own is four services.**
+    `StoryGateRunner`, `StoryTestGate`, `StoryWorktreeSetup` and
+    `StoryJudge` are `Context.Service`s with a `Live` layer over the
+    function a flow has; `StoryGateRunnerNoop` and `StoryJudgeNoop` are the
+    doubles for a caller that does not care. `implementStoriesFlow` reads a
+    service only for what its options leave unset, so an option still
+    wins and no caller changes; `gates` may now be left to its service,
+    and a run with no gates at all stops before any story starts. The
+    epic-stories program provides all four as layers around the executor,
+    the judge's built per unit from that unit's plan.
+14. **Coverage is held per set of modules.** `vitest.config.ts` adds
     thresholds for `packages/flow/src/Stor*.ts` and
     `flows/lib/epic-stories-*.ts`, a little under where this left them.
 
@@ -157,13 +167,8 @@ from that plan.
 
 ## Not decided here
 
-- **`Context.Service`s for the function-valued options themselves** (the
-  story gates, the worktree setup, the test gate, the story judge). What
-  was replaceable underneath three of them is a service (decision 12). The
-  options stay options: each is built per unit from that unit's plan,
-  state folder and events, so its layer would be rebuilt per unit, which
-  is what an option already is.
 - The repository's `pnpm typecheck` does not run the Effect language
   service's diagnostics, locally or in CI, because nothing patches the
   compiler (`pnpm effect:patch` is not part of install). Patched, it
   reports three errors and 138 warnings, all in tests.
+- Splitting `StoriesModel` (1,100 lines of declarations) by concern.

@@ -160,6 +160,9 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   `StoryJudgeNotCleared`, `StoryRescueFailed`, …) to recover by with
   `Effect.catchReason`; `StoryOutcome.failure` records it in the report as
   `setup`, `red-phase`, `gates`, `judge`, `rescue` or `merge`.
+  `StoryGateRunner`, `StoryTestGate`, `StoryWorktreeSetup` and
+  `StoryJudge` are services the executor reads for what its options leave
+  unset (`StoryGateRunnerLive(run)`, …).
   `storiesOptions` builds the options from their grouped form, and
   `StoryTuning` is a `Context.Reference` for the values a run rarely
   changes.
