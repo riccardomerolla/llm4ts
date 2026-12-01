@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.18.1
+
+### Changed
+
+- **Effect 4.1.7.** Every `effect` and `@effect/*` pin moves from 4.1.5 to
+  4.1.7 (`@effect/platform-node`, `@effect/platform-node-shared`,
+  `@effect/vitest`), still exact, peers included. A flow project that
+  installs its own `@llm4ts/*` packages must pin `effect` at 4.1.7 too.
+  Nothing changes for a run.
+
 ## 4.18.0
 
 epic-stories reviews a scaffolding story lightly, and a story review closes
