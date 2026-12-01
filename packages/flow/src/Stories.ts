@@ -16,7 +16,7 @@ import * as Semaphore from "effect/Semaphore"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
 import { makeChat } from "./Chat.ts"
-import { implementPlanFlow, type TaskOverrides } from "./Flow.ts"
+import { implementPlanFlow } from "./Flow.ts"
 import { storyGateLogDir, mergeGateLogDir } from "./Gates.ts"
 import {
   GateBaseline,
@@ -57,7 +57,7 @@ import {
 } from "./Perimeter.ts"
 import { loadVersioned, attemptsPath, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Plan, Task } from "./Plan.ts"
-import { stage, type AsideOutcome, type AsideRequest } from "./PlanExecution.ts"
+import { stage } from "./PlanExecution.ts"
 import {
   ReviewIssue,
   ReviewResult,
@@ -65,6 +65,7 @@ import {
   loadRepoReviewRules,
   type GateTriageOptions
 } from "./Review.ts"
+import { asideTaskRunner } from "./StoryTasks.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import { checkOracle, defaultOracleRules, parseUnifiedDiff } from "./OracleGuard.ts"
@@ -958,146 +959,24 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       .filter((part): part is string => part !== undefined)
       .join("\n\n")
     /** Tasks merged in from beside the held coder this run: the story's gates rerun after them. */
-    let mergedAside = 0
-    /**
-     * A ready task beside the held coder (ADR 0034): a coder free now, a
-     * worktree on its own branch from the story branch, the task's whole
-     * body there — coder, review, gates with its `Owns:` — then a merge
-     * into the story branch while no task runs at home. Anything short of
-     * a clean merge hands the task back to the held coder; a conflict
-     * hands it back to run after the others.
-     */
-    const runAside = (
-      request: AsideRequest,
-      run: (at: FlowContextShape, overrides: TaskOverrides) => Effect.Effect<void, FlowError>
-    ): Effect.Effect<AsideOutcome, FlowError> => {
-      const { node } = request
-      const where = join(options.worktreeRoot, `${story.id}.task-${node.index}`)
-      const branch = `${state.branch}--task-${node.index}`
-      const lane = laneOf(story)
-      const said = (message: string) =>
-        lane.publish(Info.make({ message: `story ${story.id}: task ${node.index} ${message}` }))
-      const cleanUp = Effect.gen(function* () {
-        yield* context.git.removeWorktree(where, true).pipe(Effect.ignore)
-        if (yield* context.git.branchExists(branch).pipe(Effect.orElseSucceed(() => false))) {
-          yield* context.git.deleteBranch(branch).pipe(Effect.ignore)
-        }
-      })
-      const attempt = Effect.gen(function* () {
-        // No disk work while no coder is free: the held coder takes the task.
-        if (roster !== undefined && (yield* roster.available("coder")) === 0) {
-          return "declined" as const
-        }
-        // A previous run's leftovers go first.
-        yield* cleanUp
-        yield* context.git.addWorktreeNewBranch(where, branch, state.branch)
-        // The coder is held for the work only: its slot is free again before
-        // the merge waits for the story's coder to finish its own task.
-        const blockedOn = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const asideSeats = yield* options.contextFor(where, {
-              label: `${story.id}#t${node.index}`,
-              ifFree: true
-            })
-            const asideRoster = asideSeats.context.roster
-            yield* request.announce({
-              ...(asideRoster === undefined
-                ? {}
-                : {
-                    ...(yield* Effect.map(asideRoster.executor, (executor) =>
-                      executor === undefined ? {} : { executor }
-                    )),
-                    ...(asideRoster.clone === undefined
-                      ? {}
-                      : yield* Effect.map(asideRoster.clone, (clone) =>
-                          clone === undefined ? {} : { clone }
-                        ))
-                  })
-            })
-            if (options.setup !== undefined) {
-              yield* options.setup(where, lane)
-            }
-            const asideBlocked = yield* Ref.make<string | undefined>(undefined)
-            const asideContext: FlowContextShape = {
-              ...asideSeats.context,
-              coder: watchForBlockedOn(asideSeats.context.coder, asideBlocked)
-            }
-            const asideGit = asideContext.git
-            const asideSystem = [
-              withContract(
-                [
-                  perimeterRules(story, { plan, worktree: where, epicCheckout: context.workDir }),
-                  gateRules,
-                  extra,
-                  node.owns.length === 0
-                    ? undefined
-                    : `This task owns ${node.owns.join(", ")}: another task of this story may be changing other files right now, so change nothing else.`
-                ]
-                  .filter((part): part is string => part !== undefined && part.trim().length > 0)
-                  .join("\n\n"),
-                contractProfile
-              ),
-              startingCode
-            ]
-              .filter((part): part is string => part !== undefined)
-              .join("\n\n")
-            yield* run(asideContext, {
-              lint: gatesAt(
-                where,
-                asideGit,
-                join(storyGateLogDir(options.stateDir, story.id), `task-${node.index}`),
-                { owns: node.owns, from: state.branch }
-              ),
-              triage: {
-                baseline: storyBaseline,
-                roots: rootsOf(where),
-                ...(options.testGate === undefined
-                  ? {}
-                  : { rerunTest: options.testGate(where, lane) })
-              },
-              // Its tool calls are on its own lane's transcript, not the story's.
-              onTaskReply: undefined,
-              system: asideSystem
-            })
-            return yield* Ref.get(asideBlocked)
-          })
-        )
-        if (blockedOn !== undefined) {
-          yield* said("stopped on BLOCKED_ON aside; the story's coder takes it")
-          return "declined" as const
-        }
-        return yield* request.exclusive(
-          Effect.gen(function* () {
-            yield* git.merge(branch, `${story.id}: merge task ${node.index} (${node.task.title})`)
-            mergedAside += 1
-            yield* said(`merged from beside the story's coder`)
-            return "merged" as const
-          })
-        )
-      })
-      return Effect.scoped(
-        Effect.gen(function* () {
-          yield* Effect.addFinalizer(() => cleanUp)
-          return yield* attempt
-        })
-      ).pipe(
-        Effect.catch((error) =>
-          error._tag === "MergeConflict"
-            ? Effect.as(
-                said("conflicted merging back; the story's coder runs it last"),
-                "conflict" as const
-              )
-            : error._tag === "RosterExhausted"
-              ? Effect.succeed("declined" as const)
-              : Effect.as(
-                  said(
-                    `could not finish aside (${error.message.split("\n")[0] ?? ""}); the story's coder takes it`
-                  ),
-                  "declined" as const
-                )
-        )
-      )
-    }
+    const mergedAside = yield* Ref.make(0)
+    const runAside = asideTaskRunner({
+      story,
+      plan,
+      state,
+      options,
+      context,
+      roster,
+      git,
+      lane: laneOf(story),
+      extra,
+      contractProfile,
+      startingCode,
+      gatesAt,
+      rootsOf,
+      storyBaseline,
+      mergedAside
+    })
     const implementTasks = implementPlanFlow(storyContext, {
       store: makePlanStore(files),
       planPath: planPath(story),
@@ -1186,8 +1065,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     // Tasks merged in from beside the held coder were each green alone: the
     // story's gates now run on them together, and red goes back to the
     // story's coder as a revision, as a red epic merge does (ADR 0034).
-    for (let revision = 0; mergedAside > 0; revision += 1) {
-      mergedAside = 0
+    for (let revision = 0; (yield* Ref.getAndSet(mergedAside, 0)) > 0; revision += 1) {
       const reported = yield* Ref.make<ReadonlySet<string>>(new Set())
       const together = yield* stage(
         laneOf(story),
