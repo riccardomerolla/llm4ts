@@ -21,6 +21,7 @@ import { makeStoryWorkspace } from "./StoryWorkspace.ts"
 import { makeStoryIntegration } from "./StoryIntegration.ts"
 import { makeStoryGates } from "./StoryGates.ts"
 import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
+import { resolveStoryServices, type StoriesInput } from "./StoryServices.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
@@ -41,11 +42,23 @@ import {
   join,
   issueLines,
   failed,
-  type StoriesOptions,
   type Interruption,
   type Completion
 } from "./StoriesModel.ts"
 
+export {
+  StoryGateRunner,
+  StoryGateRunnerLive,
+  StoryGateRunnerNoop,
+  StoryJudge,
+  StoryJudgeLive,
+  StoryJudgeNoop,
+  StoryTestGate,
+  StoryTestGateLive,
+  StoryWorktreeSetup,
+  StoryWorktreeSetupLive
+} from "./StoryServices.ts"
+export type { StoriesInput } from "./StoryServices.ts"
 export {
   StoryTuning,
   storiesOptions,
@@ -107,10 +120,11 @@ export type {
 
 export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(function* (
   context: FlowContextShape,
-  given: StoriesOptions
+  given: StoriesInput
 ): Effect.fn.Return<EpicReport, FlowError> {
-  // Tuning the flow provided around this call fills what the options leave unset.
-  const options = withTuning(given, yield* StoryTuning)
+  // The services and the tuning the flow provided around this call fill
+  // what the options leave unset.
+  const options = withTuning(yield* resolveStoryServices(given), yield* StoryTuning)
   const plan = yield* validateStoryPlan(options.plan)
   const { files } = options
   const events = context.events

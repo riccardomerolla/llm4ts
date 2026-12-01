@@ -908,8 +908,11 @@ export type StoryWorkspaceOptions = Pick<
 /** What a change must pass, in a worktree and on the epic after a merge. */
 export type StoryCheckOptions = Pick<
   StoriesOptions,
-  "gates" | "gateCommands" | "testGate" | "oracleRules" | "mergeRevisions"
->
+  "gateCommands" | "testGate" | "oracleRules" | "mergeRevisions"
+> & {
+  /** Left out when the gates are provided as the `StoryGateRunner` service. */
+  readonly gates?: StoriesOptions["gates"]
+}
 
 /** The review lenses: where they run, how long, and how their findings are fixed. */
 export type StoryReviewOptions = Pick<
@@ -954,7 +957,7 @@ export interface GroupedStoriesOptions extends Pick<
   "plan" | "files" | "stateDir" | "board"
 > {
   readonly workspace: StoryWorkspaceOptions
-  readonly checks: StoryCheckOptions
+  readonly checks?: StoryCheckOptions
   readonly review?: StoryReviewOptions
   readonly judgment?: StoryJudgmentOptions
   readonly tasks?: StoryTaskOptions
@@ -966,7 +969,9 @@ export interface GroupedStoriesOptions extends Pick<
  * stays what `implementStoriesFlow` takes, so a caller written against it
  * changes nothing; a new one reads better grouped.
  */
-export const storiesOptions = (grouped: GroupedStoriesOptions): StoriesOptions => {
+export const storiesOptions = (
+  grouped: GroupedStoriesOptions
+): Omit<StoriesOptions, "gates"> & { readonly gates?: StoriesOptions["gates"] } => {
   const { workspace, checks, review, judgment, tasks, scheduling, ...core } = grouped
   return { ...core, ...workspace, ...checks, ...review, ...judgment, ...tasks, ...scheduling }
 }

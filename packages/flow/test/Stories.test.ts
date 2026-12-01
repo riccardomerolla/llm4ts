@@ -9,6 +9,7 @@ import {
   SkipStory,
   type ControlInboxShape
 } from "@llm4ts/flow/Control"
+import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
@@ -55,6 +56,8 @@ import {
   type StoriesOptions,
   type StorySeats,
   storiesOptions,
+  StoryGateRunnerLive,
+  StoryJudgeLive,
   StoryTuning
 } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan, storyHash } from "@llm4ts/flow/StoryPlan"
@@ -2808,6 +2811,53 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       // (The epic-stories smokes run a whole epic through the grouped call.)
       assert.isFalse("workspace" in grouped)
       assert.isFalse("scheduling" in grouped)
+    })
+  )
+
+  it.effect("the gates and the judge are read from their services when no option names them", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness()
+      const context = yield* makeContext(harness)
+      const { gates: _gates, ...withoutGates } = yield* makeOptions(harness, single, context)
+      const judged = yield* Ref.make(0)
+      const gated = yield* Ref.make(0)
+      const report = yield* implementStoriesFlow(context, withoutGates).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            StoryGateRunnerLive(() =>
+              Effect.as(
+                Ref.update(gated, (n) => n + 1),
+                clean
+              )
+            ),
+            StoryJudgeLive(() =>
+              Effect.as(
+                Ref.update(judged, (n) => n + 1),
+                clean
+              )
+            )
+          )
+        )
+      )
+      assert.strictEqual(report.stories[0]?.status, "done")
+      assert.isAbove(yield* Ref.get(gated), 0)
+      assert.strictEqual(yield* Ref.get(judged), 1)
+      assert.include(report.stories[0]?.judge ?? "", "judge cleared")
+      // An option of the same name wins over the service.
+      const fromOption = yield* Ref.make(0)
+      yield* implementStoriesFlow(context, {
+        ...(yield* makeOptions(harness, single, context)),
+        judge: () =>
+          Effect.as(
+            Ref.update(fromOption, (n) => n + 1),
+            clean
+          )
+      }).pipe(Effect.provide(StoryJudgeLive(() => Effect.die("the service was asked"))))
+      assert.strictEqual(yield* Ref.get(fromOption), 1)
+      // No gates at all stops the run before any story starts.
+      const refused = yield* Effect.flip(implementStoriesFlow(context, withoutGates))
+      assert.strictEqual(refused._tag, "Aborted")
+      assert.include(refused.message, "StoryGateRunner")
     })
   )
 

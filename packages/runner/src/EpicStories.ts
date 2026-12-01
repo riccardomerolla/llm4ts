@@ -1,6 +1,7 @@
 // Shared core of the epic-stories flow (ADR 0013): the operator flags, the
 // story-plan generator prompt and schema, the story judge, the gate runner,
 // and seat selection. The executor itself is `@llm4ts/flow/Stories`.
+import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
@@ -36,7 +37,11 @@ import {
   storiesOptions,
   implementStoriesFlow,
   type StoriesOptions,
-  type StorySeats
+  type StorySeats,
+  StoryGateRunnerLive,
+  StoryJudgeLive,
+  StoryTestGateLive,
+  StoryWorktreeSetupLive
 } from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingGiven } from "@llm4ts/flow/Settings"
@@ -1068,39 +1073,16 @@ const unitRunner = Effect.fnUntraced(function* (
             epicBranch,
             worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
             contextFor: meteredSeats,
-            ...(setupCommand === undefined
-              ? {}
-              : {
-                  setup: inAppDir(appDir, setupIn(processes, events, setupCommand)),
-                  setupAgent: settings.setupAgent
-                }),
+            ...(setupCommand === undefined ? {} : { setupAgent: settings.setupAgent }),
             appDir,
             system: storySystem
           },
-          checks: {
-            gates,
-            // Gates with a memory (ADR 0027): a story is charged only with
-            // the failing lines it added to the epic head it started from.
-            gateCommands: commands,
-            ...(testGate === undefined ? {} : { testGate })
-          },
+          // Gates with a memory (ADR 0027): a story is charged only with
+          // the failing lines it added to the epic head it started from.
+          checks: { gateCommands: commands },
           // With a roster, the judge and the verifier are leased per story,
           // away from the executor coding it (ADR 0019).
-          judgment: {
-            ...(options.storyJudge === undefined
-              ? {}
-              : {
-                  judge: options.storyJudge({
-                    plan: work.plan,
-                    budget: contextBudget,
-                    reasoning: reasoningMeter.service,
-                    events,
-                    files,
-                    houseRules: guidance
-                  })
-                }),
-            ...(options.rescue === true ? { rescue: true } : {})
-          },
+          judgment: options.rescue === true ? { rescue: true } : {},
           tasks: {
             toolCalls,
             verifyBlocked: (story, need, workDir, seats) =>
@@ -1129,7 +1111,32 @@ const unitRunner = Effect.fnUntraced(function* (
         ...settings.executor,
         ...(options.stories === undefined ? {} : options.stories(unitContext(work)))
       }
-    ).pipe(Effect.provideService(StoryTuning, settings.tuning))
+    ).pipe(
+      Effect.provideService(StoryTuning, settings.tuning),
+      // What the executor runs but does not own, as its services (ADR 0062):
+      // the gates, the test gate, the worktree setup and this unit's judge.
+      Effect.provide(
+        Layer.mergeAll(
+          StoryGateRunnerLive(gates),
+          testGate === undefined ? Layer.empty : StoryTestGateLive(testGate),
+          setupCommand === undefined
+            ? Layer.empty
+            : StoryWorktreeSetupLive(inAppDir(appDir, setupIn(processes, events, setupCommand))),
+          options.storyJudge === undefined
+            ? Layer.empty
+            : StoryJudgeLive(
+                options.storyJudge({
+                  plan: work.plan,
+                  budget: contextBudget,
+                  reasoning: reasoningMeter.service,
+                  events,
+                  files,
+                  houseRules: guidance
+                })
+              )
+        )
+      )
+    )
   const summarize = (
     work: { readonly stateDir: string; readonly label: string },
     report: EpicReport
