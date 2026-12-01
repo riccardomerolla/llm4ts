@@ -131,9 +131,12 @@ from that plan.
   from about 1,200: it seats the story, sets up the worktree, builds the
   gates, runs the tasks, reviews, and writes what was deferred, each a
   named call. It has no mutable binding left.
-- `flows/lib/epic-stories.ts` is 1,285 lines, from 3,056. `runEpicStories`
-  is still one long program; choosing the unit, landing and the deferred
-  round are named steps inside it.
+- `flows/lib/epic-stories.ts` is the program and its phases.
+  `runEpicStories` is 263 lines, from 723: it chooses the run (`chooseRun`),
+  resolves the seats, loads the plan, applies retros, chooses the unit
+  (`chooseUnit`), resolves the gates, then lands (`landFinishedEpic`) or
+  runs the unit (`unitRunner`) and its deferred round (`runDeferredRound`).
+  The steps share one record, `EpicProgram`.
 - A project with its own `@llm4ts/*` pins still has to copy `flows/lib`
   beside a saved flow: the fallback is not registered there, on purpose.
 - The executor's steps take records of a dozen fields. That is the honest
@@ -141,24 +144,37 @@ from that plan.
 
 ## Not decided here
 
-Three things the plan asked for are not built, each for a reason that needs
-the owner's word before it changes:
+Three things the plan asked for are not built. Each was tried or measured,
+and each runs into something the plan itself rules out, so each waits for
+the owner's word:
 
-- **Fork-facing modules as exported subpaths** (plan, phase 5). Decision 8
-  reaches the same end, a saved flow that runs, without them. Moving the
-  program into `@llm4ts/runner` is still open if a fork should be able to
-  import it by package name.
-- **`effect/cli` for the flags** (plan, phase 1). Decision 2 says why it
-  does not fit while flags are layered. It would fit after one command
-  declares every layer's flags, which changes how a fork adds its own.
+- **`effect/cli` for the flags** (plan, phase 1). Two facts, both checked
+  against the pinned 4.1.7 source. Its parser fails an argument it does not
+  know (`CliError.UnrecognizedOption`) and has no pass-through, while these
+  flags are parsed in layers that hand unknown ones down. And running any
+  command, or any single `Flag`'s parser, requires `FileSystem | Path |
+Terminal | ChildProcessSpawner | Stdio`, which come from
+  `@effect/platform-node`: a dependency the shell has and the flows, `flow`
+  and `runner` do not. Adopting it means one command that declares every
+  layer's flags, a new runtime dependency for every epic flow, and stricter
+  integers than `--concurrency` and `--review-rounds` accept today. The
+  plan's own bar is "no new flag, stage, prompt or default" and unchanged
+  behaviour.
+- **Fork-facing modules as exported subpaths** (plan, phase 5, and the
+  first of its "Decisions for the owner"). Decision 8 reaches the same end,
+  a saved flow that runs, without them. Moving the program into
+  `@llm4ts/runner` is still open if a fork should import it by package
+  name; it puts one flow's 3,000 lines and about a hundred names into the
+  package whose rule is to stay thin.
 - **`Context.Service`s for the function-valued options** (plan, phase 4):
   the story gates, the worktree setup, the test gate, the story judge. Each
-  is built per unit from that unit's plan, state folder and events, so a
-  layer would be rebuilt per unit, which is what an option already is.
+  is built per unit from that unit's plan, state folder and events, so its
+  layer would be rebuilt per unit, which is what an option already is. A
+  service beside the option would be a second way to say the same thing,
+  against "extend the existing seams instead of writing one-off variants".
 
 Also open:
 
-- `runEpicStories` as phases a fork calls one by one.
 - The repository's `pnpm typecheck` does not run the Effect language
   service's diagnostics, locally or in CI, because nothing patches the
   compiler (`pnpm effect:patch` is not part of install). Patched, it

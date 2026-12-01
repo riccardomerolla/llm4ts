@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.20.1
+
+### Changed
+
+- `runEpicStories` is a sequence of named phases (ADR 0062): it chooses
+  the run, resolves the seats, loads the plan, applies retros, chooses the
+  unit, resolves the gates, then lands or runs the unit and its deferred
+  round. 263 lines, from 723. What a run does is unchanged.
+- `chooseRun` is exported from the epic-stories library: what a run was
+  asked to do, settled before any seat is resolved.
+- `epic-mvp`, `epic-draft` and `epic-stories-board` pass the environment to
+  the program explicitly, as `epic-stories` does.
+
 ## 4.20.0
 
 The rest of the epic-stories refactor (ADR 0062). What a run does is
