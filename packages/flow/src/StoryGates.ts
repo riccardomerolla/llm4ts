@@ -46,9 +46,7 @@ export interface StoryGatesDeps {
   readonly inheritedByStory: Map<string, ReadonlyArray<string>>
 }
 
-export const makeStoryGates = Effect.fn("@llm4ts/flow/StoryGates.make")(function* (
-  deps: StoryGatesDeps
-) {
+export const makeStoryGates = Effect.fnUntraced(function* (deps: StoryGatesDeps) {
   const {
     story,
     state,

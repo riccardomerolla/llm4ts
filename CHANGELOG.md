@@ -1,5 +1,46 @@
 # Changelog
 
+## 4.19.0
+
+epic-stories is refactored without changing what it does (ADR 0062): its
+entry reads as the flow, its shell reads the process once, and its executor
+is a facade over its steps.
+
+### Added
+
+- **`llm4ts view epic-stories` shows the flow.** The entry spells out what
+  a story is held to in each of its three modes (the default, `--defer-tests`,
+  `--harden`), lists the run's steps in order, and makes the one call that
+  starts it. It used to print a comment and a single call.
+- **A flow saved from `view` runs.** A built-in that keeps its program in
+  `flows/lib`, as epic-stories does, can be saved under `.llm4ts/flows/` and run as it is: the shell resolves
+  its `./lib/` imports in its own installation, as it already does
+  `@llm4ts/*`. This applies to a project without its own `@llm4ts/runner`;
+  one that installs the packages copies `flows/lib` beside its flow.
+- **A failed story says what stopped it.** `StoryOutcome.failure` in
+  `report.json`, and `StoryFailed.kind`, are one of `setup`, `red-phase`,
+  `gates`, `judge`, `rescue`, `merge`. Both are optional and `reason` is
+  unchanged.
+- `EpicStoriesOptions.environment`: the settings a run reads, default the
+  process's own. `epicSettingsOf` gives what the flags and the environment
+  set, read once.
+
+### Changed
+
+- **The story executor is split into steps.** `@llm4ts/flow/Stories` keeps
+  `implementStoriesFlow` and every public name; the review, judge and
+  rescue, the scheduler, a worktree's gates, the merge and the side tasks
+  are internal modules. `Stories.ts` is 779 lines, from 3,138.
+- **Review strictness is one value.** Where the lenses run, which read a
+  story, what sends it back and what becomes of its leftovers are decided
+  once per story (`StoryReviewPolicy`) instead of by four flags.
+- `flows/lib/epic-stories.ts` splits along its sections into
+  `epic-stories-*.ts` and re-exports them; nothing that imports it changes.
+- Contributors: six end-to-end smokes run the epic-stories entry against a
+  stubbed agent, and eight canonical stories pin the order of the
+  executor's stages and git operations. The Temporal interrupt test's
+  stand-in no longer races its own signal.
+
 ## 4.18.1
 
 ### Changed

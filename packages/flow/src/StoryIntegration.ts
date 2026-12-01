@@ -42,9 +42,7 @@ export interface StoryIntegrationDeps {
   readonly workspace: StoryWorkspace
 }
 
-export const makeStoryIntegration = Effect.fn("@llm4ts/flow/StoryIntegration.make")(function* (
-  deps: StoryIntegrationDeps
-) {
+export const makeStoryIntegration = Effect.fnUntraced(function* (deps: StoryIntegrationDeps) {
   const { plan, options, context, files, epicBranch, workspace } = deps
   const {
     statePath,

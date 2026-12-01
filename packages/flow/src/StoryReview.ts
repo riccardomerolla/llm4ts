@@ -103,7 +103,7 @@ export interface StoryReviewOutcome {
   readonly deferred: ReadonlyArray<string>
 }
 
-export const reviewStoryBranch = Effect.fn("@llm4ts/flow/StoryReview.reviewStoryBranch")(function* (
+export const reviewStoryBranch = Effect.fnUntraced(function* (
   deps: StoryReviewDeps
 ): Effect.fn.Return<StoryReviewOutcome, FlowError> {
   const {

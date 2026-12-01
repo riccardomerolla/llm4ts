@@ -44,7 +44,7 @@ export interface StorySchedulerDeps {
   readonly attempt: (story: Story) => Effect.Effect<Completion>
 }
 
-export const scheduleStories = Effect.fn("@llm4ts/flow/StoryScheduler.scheduleStories")(function* (
+export const scheduleStories = Effect.fnUntraced(function* (
   deps: StorySchedulerDeps
 ): Effect.fn.Return<ReadonlyArray<StoryOutcome>, FlowError> {
   const { plan, options, context, events, board, concurrency, laneOf, attempt } = deps
