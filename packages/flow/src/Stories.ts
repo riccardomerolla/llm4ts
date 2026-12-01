@@ -5,7 +5,6 @@
 // target's gates run on the epic branch after every merge. Scheduling,
 // gating, resume and failure policy live here; seats come from `contextFor`.
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import type { TokenUsage } from "@llm4ts/core/Models"
@@ -13,30 +12,23 @@ import { BoardItem, eventedBoard } from "./BoardSync.ts"
 import { makeChat } from "./Chat.ts"
 import { implementPlanFlow } from "./Flow.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
-import {
-  describeFlowError,
-  rosterExhaustedPrefix,
-  MissingDependency,
-  PerimeterViolation,
-  type FlowError
-} from "./FlowError.ts"
-import { EvidenceChecked, Info } from "./FlowEvents.ts"
-import { withTimedRole } from "./Timing.ts"
-import { enforcePerimeter, isWithinPerimeter } from "./Perimeter.ts"
+import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
+import { Info } from "./FlowEvents.ts"
+import { enforcePerimeter } from "./Perimeter.ts"
 import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Plan, Task } from "./Plan.ts"
 import { stage } from "./PlanExecution.ts"
-import { ReviewResult, applyTriage, loadRepoReviewRules } from "./Review.ts"
-import { asideTaskRunner } from "./StoryTasks.ts"
+import type { ReviewResult } from "./Review.ts"
+import { applyTriage, loadRepoReviewRules } from "./Review.ts"
+import { asideTaskRunner, makeEvidenceCheck } from "./StoryTasks.ts"
 import { scheduleStories } from "./StoryScheduler.ts"
 import { makeStoryWorkspace } from "./StoryWorkspace.ts"
 import { makeStoryIntegration } from "./StoryIntegration.ts"
 import { makeStoryGates } from "./StoryGates.ts"
+import { makeStoryTurns } from "./StoryTurns.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import { withContract, type ContractProfile } from "./AutonomyContract.ts"
-import { fabricatedStatusIssues, unverifiedClaims } from "./Evidence.ts"
-import type { Trailer } from "./CarriedNotes.ts"
 import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
 import { isOutageMessage } from "./TransientRetry.ts"
 import { attr } from "./Spans.ts"
@@ -50,7 +42,6 @@ import {
   StoryOutcome,
   EpicReport,
   renderEpicReport,
-  blockedOnSentinel,
   perimeterRules,
   gateRules,
   startingCodeOf,
@@ -58,7 +49,6 @@ import {
   redTestsNote,
   defaultPlanTasks,
   planWithinPerimeter,
-  blockedRebuttal,
   watchForBlockedOn,
   deferredPath,
   reviewStatePath,
@@ -247,56 +237,14 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       contractProfile
     )
     /** What the coder claimed to have run and did not, task by task, for the judge. */
-    const evidenceNotes: Array<string> = []
+    const { checkEvidence, notes: evidenceNotes } = makeEvidenceCheck({
+      story,
+      options,
+      lane: laneOf(story),
+      appendFindings
+    })
     /** Findings left for a follow-up round (ADR 0031), written when the story finishes. */
     const deferred: Array<string> = []
-    const checkEvidence = (
-      task: Task,
-      trailer: Trailer,
-      startedAt: number
-    ): Effect.Effect<void, FlowError> =>
-      Effect.gen(function* () {
-        const calls =
-          options.toolCalls === undefined ? undefined : yield* options.toolCalls(story, startedAt)
-        const confidence =
-          trailer.confidence === undefined ? {} : { confidence: trailer.confidence }
-        if (calls === undefined) {
-          yield* laneOf(story).publish(
-            EvidenceChecked.make({
-              task: task.title,
-              claimed: trailer.verified.length,
-              unverified: 0,
-              unchecked: true,
-              lane: story.id,
-              ...confidence
-            })
-          )
-          return
-        }
-        const unverified = unverifiedClaims(trailer.verified, calls)
-        yield* laneOf(story).publish(
-          EvidenceChecked.make({
-            task: task.title,
-            claimed: trailer.verified.length,
-            unverified: unverified.length,
-            lane: story.id,
-            ...confidence
-          })
-        )
-        if (unverified.length > 0) {
-          evidenceNotes.push(
-            `task "${task.title}": claimed ${unverified.map((command) => `\`${command}\``).join(", ")} — no tool call ran it`
-          )
-          yield* appendFindings(
-            story,
-            `evidence "${task.title}" — ${unverified.length} claimed command(s) never ran`,
-            ReviewResult.make({ issues: fabricatedStatusIssues(unverified), summary: "" })
-          )
-        }
-        if (trailer.confidence === "low") {
-          evidenceNotes.push(`task "${task.title}": the coder said confidence: low`)
-        }
-      })
     const prompt = storyPrompt(story)
 
     // Catch up before setup: the epic may have changed the manifest too.
@@ -355,116 +303,23 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       inheritedByStory
     })
 
-    const coderTurn = (text: string): Effect.Effect<string, FlowError> =>
-      Effect.flatMap(makeChat(storyContext.coder, { system, events, agent: "coder" }), (chat) =>
-        chat.ask(text)
-      )
-
-    const commitGreen = (message: string, why: string): Effect.Effect<void, FlowError> =>
-      Effect.gen(function* () {
-        const reported = yield* Ref.make<ReadonlySet<string>>(new Set())
-        const regated = yield* applyTriage(yield* gates, triage, laneOf(story), reported)
-        if (!regated.isClean) {
-          return yield* failed(story, "gates", `gates broke ${why}:\n${issueLines(regated)}`)
-        }
-        yield* git.commitAll(`${story.id}: ${message}`)
-      })
-
-    /**
-     * Runs `effect`; a BLOCKED_ON the plan or the verifier refutes sends the
-     * coder back once with the reason, then `resume` runs. Any other claim —
-     * or a second one — ends the story as a typed MissingDependency.
-     */
-    const guarded = <A>(
-      effect: Effect.Effect<A, FlowError>,
-      resume: Effect.Effect<void, FlowError>
-    ): Effect.Effect<void, FlowError> =>
-      Effect.gen(function* () {
-        const exit = yield* Effect.exit(effect)
-        const need = yield* Ref.get(blocked)
-        if (need === undefined) {
-          if (Exit.isFailure(exit)) {
-            return yield* Effect.failCause(exit.cause)
-          }
-          return
-        }
-        const missing = MissingDependency.make({ story: story.id, need })
-        if ((yield* Ref.get(pushbacks)) > 0) {
-          return yield* missing
-        }
-        let rebuttal = blockedRebuttal(plan, story, need)
-        if (rebuttal === undefined && options.verifyBlocked !== undefined) {
-          const verdict = yield* withTimedRole(
-            "verifier",
-            options.verifyBlocked(story, need, state.worktree, watchedSeats)
-          ).pipe(Effect.catch(() => Effect.succeed(undefined)))
-          rebuttal = verdict === undefined || verdict.real ? undefined : verdict.reason
-        }
-        if (rebuttal === undefined) {
-          return yield* missing
-        }
-        yield* Ref.set(blocked, undefined)
-        yield* Ref.update(pushbacks, (count) => count + 1)
-        yield* laneOf(story).publish(
-          Info.make({ message: `story ${story.id}: BLOCKED_ON rejected — ${rebuttal}` })
-        )
-        yield* coderTurn(
-          [
-            `You stopped with "${blockedOnSentinel} ${need}".`,
-            "That claim was checked against the epic's plan and rejected:",
-            rebuttal,
-            "",
-            "It is not a missing dependency. Continue the story inside your owned paths until it is",
-            `complete, then stop. Use ${blockedOnSentinel} only for work another story owns that is`,
-            "absent from your working tree."
-          ].join("\n")
-        )
-        const again = yield* Ref.get(blocked)
-        if (again !== undefined) {
-          return yield* MissingDependency.make({ story: story.id, need: again })
-        }
-        yield* commitGreen("continue after a rejected BLOCKED_ON", "after a rejected BLOCKED_ON")
-        yield* guarded(resume, Effect.void)
-      })
-
-    /**
-     * Stray paths go back before a judge sees the branch: first the coder is
-     * asked to move or revert them, then whatever is left is restored from
-     * the epic branch — a deterministic rule never needs a judge round.
-     */
-    const repairPerimeter: Effect.Effect<void, FlowError> = Effect.gen(function* () {
-      const first = yield* perimeterNow(story, git)
-      if (isWithinPerimeter(first)) {
-        return
-      }
-      const violation = PerimeterViolation.make({
-        story: story.id,
-        outside: first.outside,
-        sharedReadOnly: first.sharedReadOnly
-      })
-      yield* guarded(
-        coderTurn(
-          [
-            violation.message,
-            "",
-            "Put each of these paths back as it is on the epic branch (restore a changed file, delete",
-            "a file you created there). Work that belongs to this story moves into your owned paths.",
-            "Then stop."
-          ].join("\n")
-        ),
-        Effect.void
-      )
-      const second = yield* perimeterNow(story, git)
-      if (!isWithinPerimeter(second)) {
-        const stray = [...second.sharedReadOnly, ...second.outside]
-        yield* git.restorePaths(epicBranch, stray)
-        yield* laneOf(story).publish(
-          Info.make({
-            message: `story ${story.id}: restored ${stray.length} path(s) outside its perimeter from ${epicBranch}: ${stray.join(", ")}`
-          })
-        )
-      }
-      yield* git.commitAll(`${story.id}: put paths outside the perimeter back`)
+    const { coderTurn, guarded, repairPerimeter } = makeStoryTurns({
+      story,
+      plan,
+      state,
+      options,
+      git,
+      epicBranch,
+      gates,
+      triage,
+      lane: laneOf(story),
+      perimeterNow,
+      storyContext,
+      watchedSeats,
+      system,
+      events,
+      blocked,
+      pushbacks
     })
 
     // How strictly this story is reviewed, decided once (ADR 0031, 0044, 0061).

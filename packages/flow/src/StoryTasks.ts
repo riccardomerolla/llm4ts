@@ -1,17 +1,17 @@
 // @internal: a story's task run beside its held coder, for Stories
-import type { StoryPlan } from "./StoryPlan.ts"
+import type { GitToolShape } from "./GitTool.ts"
+import type { GateTriageOptions } from "./Review.ts"
+import type { FlowEventsShape } from "./FlowEvents.ts"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
-import { type TaskOverrides } from "./Flow.ts"
-import { storyGateLogDir } from "./Gates.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
 import { type FlowError } from "./FlowError.ts"
-import { Info, type FlowEventsShape } from "./FlowEvents.ts"
-import { type GitToolShape } from "./GitTool.ts"
-import { type AsideOutcome, type AsideRequest } from "./PlanExecution.ts"
-import type { ReviewResult } from "./Review.ts"
-import { type GateTriageOptions } from "./Review.ts"
+import { EvidenceChecked, Info } from "./FlowEvents.ts"
+import type { Task } from "./Plan.ts"
+import { ReviewResult } from "./Review.ts"
 import { withContract, type ContractProfile } from "./AutonomyContract.ts"
+import { fabricatedStatusIssues, unverifiedClaims } from "./Evidence.ts"
+import type { Trailer } from "./CarriedNotes.ts"
 import { type Story } from "./StoryPlan.ts"
 import type { StoryState } from "./StoriesModel.ts"
 import {
@@ -21,6 +21,11 @@ import {
   join,
   type StoriesOptions
 } from "./StoriesModel.ts"
+
+import type { StoryPlan } from "./StoryPlan.ts"
+import { type TaskOverrides } from "./Flow.ts"
+import { storyGateLogDir } from "./Gates.ts"
+import { type AsideOutcome, type AsideRequest } from "./PlanExecution.ts"
 
 /** What a side task needs from the story it belongs to. */
 export interface AsideTaskDeps {
@@ -215,4 +220,73 @@ export const asideTaskRunner = (deps: AsideTaskDeps) => {
     )
   }
   return runAside
+}
+
+export interface EvidenceCheckDeps {
+  readonly story: Story
+  readonly options: Pick<StoriesOptions, "toolCalls">
+  readonly lane: FlowEventsShape
+  readonly appendFindings: (
+    story: Story,
+    heading: string,
+    result: ReviewResult
+  ) => Effect.Effect<void, FlowError>
+}
+
+/**
+ * Checks what each task's coder claimed to have run against the tool calls
+ * its transcript shows (ADR 0027 decision 6). `notes` collects what was
+ * claimed and not shown, task by task, for the judge to read.
+ */
+export const makeEvidenceCheck = (deps: EvidenceCheckDeps) => {
+  const { story, options, lane, appendFindings } = deps
+  const evidenceNotes: Array<string> = []
+  const checkEvidence = (
+    task: Task,
+    trailer: Trailer,
+    startedAt: number
+  ): Effect.Effect<void, FlowError> =>
+    Effect.gen(function* () {
+      const calls =
+        options.toolCalls === undefined ? undefined : yield* options.toolCalls(story, startedAt)
+      const confidence = trailer.confidence === undefined ? {} : { confidence: trailer.confidence }
+      if (calls === undefined) {
+        yield* lane.publish(
+          EvidenceChecked.make({
+            task: task.title,
+            claimed: trailer.verified.length,
+            unverified: 0,
+            unchecked: true,
+            lane: story.id,
+            ...confidence
+          })
+        )
+        return
+      }
+      const unverified = unverifiedClaims(trailer.verified, calls)
+      yield* lane.publish(
+        EvidenceChecked.make({
+          task: task.title,
+          claimed: trailer.verified.length,
+          unverified: unverified.length,
+          lane: story.id,
+          ...confidence
+        })
+      )
+      if (unverified.length > 0) {
+        evidenceNotes.push(
+          `task "${task.title}": claimed ${unverified.map((command) => `\`${command}\``).join(", ")} — no tool call ran it`
+        )
+        yield* appendFindings(
+          story,
+          `evidence "${task.title}" — ${unverified.length} claimed command(s) never ran`,
+          ReviewResult.make({ issues: fabricatedStatusIssues(unverified), summary: "" })
+        )
+      }
+      if (trailer.confidence === "low") {
+        evidenceNotes.push(`task "${task.title}": the coder said confidence: low`)
+      }
+    })
+  const notes: ReadonlyArray<string> = evidenceNotes
+  return { checkEvidence, notes }
 }
