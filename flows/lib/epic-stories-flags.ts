@@ -92,145 +92,154 @@ export const epicUsage = [
   "       LLM4TS_CODER_HEALTH_URL is polled after the coder's serving engine goes down."
 ].join("\n")
 
-/** The flow's own flags, taken out before the shared `--repo`/prompt parsing sees the rest. */
+/** A flag that is set by being there. */
+const switches = {
+  "--plan-only": "planOnly",
+  "--fail-fast": "failFast",
+  "--defer-findings": "deferFindings",
+  "--keep-worktrees": "keepWorktrees",
+  "--list": "list",
+  "--refine": "refine"
+} as const satisfies Record<string, keyof EpicArgs>
+
+/** What a flag's value reads as, or why it does not read. */
+type Reading<A> =
+  { readonly _tag: "Read"; readonly value: A } | { readonly _tag: "Refused"; readonly why: string }
+
+const read = <A>(value: A): Reading<A> => ({ _tag: "Read", value })
+const refused = (why: string): Reading<never> => ({ _tag: "Refused", why })
+
+/** An integer of at least `minimum`; `exact` refuses trailing text (`3x`), which the older flags let through. */
+const integer =
+  (minimum: number, what: string, exact: boolean) =>
+  (raw: string | undefined, name: string): Reading<number> => {
+    const parsed = Number.parseInt(raw ?? "", 10)
+    return !Number.isInteger(parsed) ||
+      parsed < minimum ||
+      (exact && String(parsed) !== (raw ?? "").trim())
+      ? refused(`${name} requires a ${what} integer`)
+      : read(parsed)
+  }
+
+type Valued = {
+  readonly [
+    K in "epic" | "concurrency" | "taskConcurrency" | "mergeRevisions" | "reviewAt" | "judgeRounds"
+  ]: {
+    readonly names: ReadonlyArray<string>
+    readonly read: (raw: string | undefined, name: string) => Reading<NonNullable<EpicArgs[K]>>
+  }
+}
+
+/** A flag that takes a value, as `--flag value` or `--flag=value`. */
+const valued: Valued = {
+  epic: {
+    names: ["--epic"],
+    read: (raw) =>
+      raw === undefined || raw.trim().length === 0 || raw.startsWith("--")
+        ? refused("--epic needs an epic id")
+        : read(raw.trim())
+  },
+  concurrency: { names: ["--concurrency"], read: integer(1, "positive", false) },
+  taskConcurrency: { names: ["--task-concurrency"], read: integer(1, "positive", true) },
+  mergeRevisions: { names: ["--merge-revisions"], read: integer(0, "non-negative", true) },
+  reviewAt: {
+    names: ["--review-at"],
+    read: (raw) =>
+      raw === "task" || raw === "story" ? read(raw) : refused("--review-at takes task or story")
+  },
+  // One setting under two names (ADR 0044).
+  judgeRounds: { names: ["--judge-rounds", "--review-rounds"], read: integer(1, "positive", false) }
+}
+
+const valuedKeys = [
+  "epic",
+  "concurrency",
+  "taskConcurrency",
+  "mergeRevisions",
+  "reviewAt",
+  "judgeRounds"
+] as const
+
+/** The valued flag an argument names, and whether its value is attached (`--flag=value`). */
+const valuedFlagOf = (
+  argument: string
+):
+  | {
+      readonly key: (typeof valuedKeys)[number]
+      readonly name: string
+      readonly attached: string | undefined
+    }
+  | undefined => {
+  for (const key of valuedKeys) {
+    for (const name of valued[key].names) {
+      if (argument === name) return { key, name, attached: undefined }
+      if (argument.startsWith(`${name}=`)) {
+        return { key, name, attached: argument.slice(name.length + 1) }
+      }
+    }
+  }
+  return undefined
+}
+
+const isSwitch = (argument: string): argument is keyof typeof switches =>
+  Object.hasOwn(switches, argument)
+
+/**
+ * The flow's own flags, taken out before the shared `--repo`/prompt parsing
+ * sees the rest. An argument that is not one of ours is passed on, never
+ * refused: the layer below owns it.
+ */
 export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicArgs, ScriptUsage> =>
-  Effect.gen(function* () {
-    let planOnly = false
-    let failFast = false
-    let concurrency: number | undefined
-    let judgeRounds: number | undefined
-    let reviewAt: "task" | "story" | undefined
-    let deferFindings = false
-    let mergeRevisions: number | undefined
-    let taskConcurrency: number | undefined
-    let land: string | undefined
-    let keepWorktrees = false
-    let list = false
-    let refine = false
-    let epic: string | undefined
+  Effect.suspend(() => {
+    const usage = (why: string) => ScriptUsage.make({ message: `${why}\n${epicUsage}` })
+    const set: { -readonly [K in keyof EpicArgs]?: EpicArgs[K] } = {}
     const rest: Array<string> = []
     for (let index = 0; index < argv.length; index += 1) {
       const argument = argv[index] ?? ""
-      if (argument === "--plan-only") {
-        planOnly = true
-      } else if (argument === "--fail-fast") {
-        failFast = true
-      } else if (argument === "--defer-findings") {
-        deferFindings = true
-      } else if (argument === "--keep-worktrees") {
-        keepWorktrees = true
-      } else if (argument === "--list") {
-        list = true
-      } else if (argument === "--refine") {
-        refine = true
-      } else if (argument === "--epic" || argument.startsWith("--epic=")) {
-        const value = argument.includes("=") ? argument.slice("--epic=".length) : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        if (value === undefined || value.trim().length === 0 || value.startsWith("--")) {
-          return yield* ScriptUsage.make({ message: `--epic needs an epic id\n${epicUsage}` })
-        }
-        epic = value.trim()
-      } else if (argument === "--land" || argument.startsWith("--land=")) {
+      if (isSwitch(argument)) {
+        set[switches[argument]] = true
+        continue
+      }
+      if (argument === "--land" || argument.startsWith("--land=")) {
         // `--land=<branch>`, never a separate word: the epic text may follow.
         const branch = argument.includes("=") ? argument.slice("--land=".length).trim() : "main"
         if (branch.length === 0) {
-          return yield* ScriptUsage.make({ message: `--land= needs a branch name\n${epicUsage}` })
+          return Effect.fail(usage("--land= needs a branch name"))
         }
-        land = branch
-      } else if (argument === "--concurrency" || argument.startsWith("--concurrency=")) {
-        const raw = argument.includes("=")
-          ? argument.slice("--concurrency=".length)
-          : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        const parsed = Number.parseInt(raw ?? "", 10)
-        if (!Number.isInteger(parsed) || parsed < 1) {
-          return yield* ScriptUsage.make({
-            message: `--concurrency requires a positive integer\n${epicUsage}`
-          })
-        }
-        concurrency = parsed
-      } else if (argument === "--task-concurrency" || argument.startsWith("--task-concurrency=")) {
-        const raw = argument.includes("=")
-          ? argument.slice("--task-concurrency=".length)
-          : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        const parsed = Number.parseInt(raw ?? "", 10)
-        if (!Number.isInteger(parsed) || parsed < 1 || String(parsed) !== (raw ?? "").trim()) {
-          return yield* ScriptUsage.make({
-            message: `--task-concurrency requires a positive integer\n${epicUsage}`
-          })
-        }
-        taskConcurrency = parsed
-      } else if (argument === "--merge-revisions" || argument.startsWith("--merge-revisions=")) {
-        const raw = argument.includes("=")
-          ? argument.slice("--merge-revisions=".length)
-          : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        const parsed = Number.parseInt(raw ?? "", 10)
-        if (!Number.isInteger(parsed) || parsed < 0 || String(parsed) !== (raw ?? "").trim()) {
-          return yield* ScriptUsage.make({
-            message: `--merge-revisions requires a non-negative integer\n${epicUsage}`
-          })
-        }
-        mergeRevisions = parsed
-      } else if (argument === "--review-at" || argument.startsWith("--review-at=")) {
-        const raw = argument.includes("=") ? argument.slice("--review-at=".length) : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        if (raw !== "task" && raw !== "story") {
-          return yield* ScriptUsage.make({
-            message: `--review-at takes task or story\n${epicUsage}`
-          })
-        }
-        reviewAt = raw
-      } else if (
-        argument === "--judge-rounds" ||
-        argument.startsWith("--judge-rounds=") ||
-        argument === "--review-rounds" ||
-        argument.startsWith("--review-rounds=")
-      ) {
-        const name = argument.split("=")[0] ?? argument
-        const raw = argument.includes("=") ? argument.slice(name.length + 1) : argv[index + 1]
-        if (!argument.includes("=")) {
-          index += 1
-        }
-        const parsed = Number.parseInt(raw ?? "", 10)
-        if (!Number.isInteger(parsed) || parsed < 1) {
-          return yield* ScriptUsage.make({
-            message: `${name} requires a positive integer\n${epicUsage}`
-          })
-        }
-        judgeRounds = parsed
-      } else {
-        rest.push(argument)
+        set.land = branch
+        continue
       }
+      const flag = valuedFlagOf(argument)
+      if (flag === undefined) {
+        rest.push(argument)
+        continue
+      }
+      if (flag.attached === undefined) {
+        index += 1
+      }
+      const reading = valued[flag.key].read(flag.attached ?? argv[index], flag.name)
+      if (reading._tag === "Refused") {
+        return Effect.fail(usage(reading.why))
+      }
+      Object.assign(set, { [flag.key]: reading.value })
     }
-    return {
-      planOnly,
-      failFast,
-      concurrency,
-      judgeRounds,
-      reviewAt,
-      reviewRounds: judgeRounds,
-      deferFindings,
-      mergeRevisions,
-      taskConcurrency,
-      land,
-      keepWorktrees,
-      list,
-      epic,
-      refine,
+    return Effect.succeed({
+      planOnly: set.planOnly ?? false,
+      failFast: set.failFast ?? false,
+      concurrency: set.concurrency,
+      judgeRounds: set.judgeRounds,
+      reviewAt: set.reviewAt,
+      reviewRounds: set.judgeRounds,
+      deferFindings: set.deferFindings ?? false,
+      mergeRevisions: set.mergeRevisions,
+      taskConcurrency: set.taskConcurrency,
+      land: set.land,
+      keepWorktrees: set.keepWorktrees ?? false,
+      list: set.list ?? false,
+      epic: set.epic,
+      refine: set.refine ?? false,
       rest
-    }
+    })
   })
 
 /**

@@ -837,6 +837,20 @@ describe("epic-stories flags and seats", () => {
     })
   )
 
+  it("an argument that is not a flag of ours is passed on, never refused", () => {
+    const parsed = Effect.runSync(
+      parseEpicArgs(["--repo", "/r", "--unknown", "toString", "--list", "--concurrency=3x", "text"])
+    )
+    assert.deepStrictEqual(parsed.rest, ["--repo", "/r", "--unknown", "toString", "text"])
+    assert.isTrue(parsed.list)
+    // The older integer flags read a leading number; the newer ones refuse trailing text.
+    assert.strictEqual(parsed.concurrency, 3)
+    const strict = Effect.runSync(Effect.flip(parseEpicArgs(["--task-concurrency", "3x"])))
+    assert.include(strict.message, "--task-concurrency requires a positive integer")
+    const rounds = Effect.runSync(Effect.flip(parseEpicArgs(["--review-rounds=0"])))
+    assert.include(rounds.message, "--review-rounds requires a positive integer")
+  })
+
   it("a run's settings are read once, from its flags and its environment", () => {
     const flags = Effect.runSync(
       parseEpicArgs(["--defer-findings", "--review-rounds", "5", "--fail-fast", "an epic"])
