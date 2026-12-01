@@ -15,7 +15,7 @@ import * as Option from "effect/Option"
 import * as Queue from "effect/Queue"
 import * as Ref from "effect/Ref"
 import type { FlowContextShape } from "./FlowContext.ts"
-import { describeFlowError, StoryFailed, type FlowError } from "./FlowError.ts"
+import { describeFlowError, StoryFailed, storyFailureReason, type FlowError } from "./FlowError.ts"
 import { Info, type FlowEventsShape } from "./FlowEvents.ts"
 import { ControlApplied, ControlRefused } from "./FlowEvents.ts"
 import { decideControl, waitingFor } from "./Control.ts"
@@ -364,8 +364,7 @@ export const scheduleStories = Effect.fnUntraced(function* (
           if (options.failFast === true) {
             return yield* StoryFailed.make({
               story: outcome.id,
-              reason: outcome.reason ?? "failed",
-              ...(outcome.failure === undefined ? {} : { kind: outcome.failure })
+              reason: storyFailureReason(outcome.failure, outcome.reason ?? "failed")
             })
           }
           yield* holdDependents(completion.story)

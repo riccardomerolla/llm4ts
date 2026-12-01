@@ -313,14 +313,100 @@ export const StoryFailureKind = Schema.Literals([
 ])
 export type StoryFailureKind = typeof StoryFailureKind.Type
 
+/** The worktree could not be made ready, the coder's one turn at it included. */
+export class StorySetupFailed extends Schema.TaggedError<StorySetupFailed>()("StorySetupFailed", {
+  message: Schema.String
+}) {}
+
+/** The red phase wrote no test, or under a strict policy left a criterion without one. */
+export class StoryRedPhaseFailed extends Schema.TaggedError<StoryRedPhaseFailed>()(
+  "StoryRedPhaseFailed",
+  { message: Schema.String }
+) {}
+
+/** The story's own gates were red where they had to be green. */
+export class StoryGatesRed extends Schema.TaggedError<StoryGatesRed>()("StoryGatesRed", {
+  message: Schema.String
+}) {}
+
+/** The judge did not clear the story within its rounds, and no rescue was tried. */
+export class StoryJudgeNotCleared extends Schema.TaggedError<StoryJudgeNotCleared>()(
+  "StoryJudgeNotCleared",
+  { message: Schema.String }
+) {}
+
+/** The rescue turn (ADR 0054) left the gates red or the judge not cleared. */
+export class StoryRescueFailed extends Schema.TaggedError<StoryRescueFailed>()(
+  "StoryRescueFailed",
+  { message: Schema.String }
+) {}
+
+/** The epic gates were red with the story merged, after its merge revisions. */
+export class StoryMergeRed extends Schema.TaggedError<StoryMergeRed>()("StoryMergeRed", {
+  message: Schema.String
+}) {}
+
+/** A failure the executor has only the text of: one read back from a story's recorded outcome. */
+export class StoryStopped extends Schema.TaggedError<StoryStopped>()("StoryStopped", {
+  message: Schema.String
+}) {}
+
+/** Why a story failed, as a tagged reason (ADR 0062): recover by it with `Effect.catchReason`. */
+export const StoryFailureReason = Schema.Union([
+  StorySetupFailed,
+  StoryRedPhaseFailed,
+  StoryGatesRed,
+  StoryJudgeNotCleared,
+  StoryRescueFailed,
+  StoryMergeRed,
+  StoryStopped
+])
+export type StoryFailureReason = typeof StoryFailureReason.Type
+
+const failureKinds: Readonly<Record<StoryFailureReason["_tag"], StoryFailureKind | undefined>> = {
+  StorySetupFailed: "setup",
+  StoryRedPhaseFailed: "red-phase",
+  StoryGatesRed: "gates",
+  StoryJudgeNotCleared: "judge",
+  StoryRescueFailed: "rescue",
+  StoryMergeRed: "merge",
+  StoryStopped: undefined
+}
+
+/** The reason for a failure of `kind` with this text; `StoryStopped` when the kind is not known. */
+export const storyFailureReason = (
+  kind: StoryFailureKind | undefined,
+  message: string
+): StoryFailureReason => {
+  switch (kind) {
+    case "setup":
+      return StorySetupFailed.make({ message })
+    case "red-phase":
+      return StoryRedPhaseFailed.make({ message })
+    case "gates":
+      return StoryGatesRed.make({ message })
+    case "judge":
+      return StoryJudgeNotCleared.make({ message })
+    case "rescue":
+      return StoryRescueFailed.make({ message })
+    case "merge":
+      return StoryMergeRed.make({ message })
+    case undefined:
+      return StoryStopped.make({ message })
+  }
+}
+
 export class StoryFailed extends Schema.TaggedError<StoryFailed>()("StoryFailed", {
   story: Schema.String,
-  reason: Schema.String,
-  /** Absent on a failure raised before 4.19, and on one rethrown from a story's recorded outcome. */
-  kind: Schema.optionalKey(StoryFailureKind)
+  /** A string until 4.19; the text it held is this reason's `message`. */
+  reason: StoryFailureReason
 }) {
   get message(): string {
-    return `story '${this.story}' failed: ${this.reason}`
+    return `story '${this.story}' failed: ${this.reason.message}`
+  }
+  /** What stopped the story, as the report records it; undefined for `StoryStopped`. */
+  get kind(): StoryFailureKind | undefined {
+    return failureKinds[this.reason._tag]
   }
 }
 

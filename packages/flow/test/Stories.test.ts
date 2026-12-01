@@ -2978,6 +2978,30 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
     })
   )
 
+  it.effect("a failed story is recovered by its tagged reason", () =>
+    Effect.gen(function* () {
+      const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+      const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+        reviewRounds: 2,
+        failFast: true,
+        judge: () => Effect.succeed(red("never good enough"))
+      })
+      const failure = yield* Effect.flip(implementStoriesFlow(context, options))
+      assert.strictEqual(failure._tag, "StoryFailed")
+      const recovered = yield* implementStoriesFlow(context, options).pipe(
+        Effect.as("finished"),
+        Effect.catchReason(
+          "StoryFailed",
+          "StoryJudgeNotCleared",
+          (reason) => Effect.succeed(`judge: ${reason.message}`),
+          (reason) => Effect.succeed(`other: ${reason._tag}`)
+        )
+      )
+      assert.include(recovered, "judge: ")
+      assert.include(recovered, "judge not cleared after 2 story review rounds")
+    })
+  )
+
   it.effect(
     "out of rounds with only lens findings, the story merges and the findings are carried",
     () =>

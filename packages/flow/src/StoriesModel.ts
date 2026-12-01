@@ -17,7 +17,7 @@ import type { LlmError } from "@llm4ts/core/Errors"
 import { type BoardSyncShape } from "./BoardSync.ts"
 import { type GateLogDir } from "./Gates.ts"
 import type { ContextOptions, FlowContextShape } from "./FlowContext.ts"
-import { StoryFailed, StoryFailureKind, type FlowError } from "./FlowError.ts"
+import { StoryFailed, StoryFailureKind, storyFailureReason, type FlowError } from "./FlowError.ts"
 import { Info, JudgedDimension, type FlowEventsShape } from "./FlowEvents.ts"
 import { type ControlInboxShape } from "./Control.ts"
 import { type GitToolShape } from "./GitTool.ts"
@@ -967,7 +967,7 @@ export const setupRecoveryPrompt = (command: string): string =>
   ].join("\n")
 
 export const failed = (story: Story, kind: StoryFailureKind, reason: string): StoryFailed =>
-  StoryFailed.make({ story: story.id, reason, kind })
+  StoryFailed.make({ story: story.id, reason: storyFailureReason(kind, reason) })
 
 /** What the story scheduler can say about stories it is not starting. */
 export interface LaunchPicture {

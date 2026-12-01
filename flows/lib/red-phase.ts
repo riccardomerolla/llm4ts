@@ -9,6 +9,7 @@ import { makeChat } from "@llm4ts/flow/Chat"
 import {
   FlowAborted,
   StoryFailed,
+  StoryRedPhaseFailed,
   type FlowError,
   type PersistenceError
 } from "@llm4ts/flow/FlowError"
@@ -229,10 +230,11 @@ export const redPhaseOf =
       if (missing().length > 0 && (policy.strict || seen.changed.length === 0)) {
         return yield* StoryFailed.make({
           story: story.id,
-          kind: "red-phase",
-          reason: policy.strict
-            ? `red phase: no test names ${missing().join(", ")}`
-            : "red phase: no test was written"
+          reason: StoryRedPhaseFailed.make({
+            message: policy.strict
+              ? `red phase: no test names ${missing().join(", ")}`
+              : "red phase: no test was written"
+          })
         })
       }
       if (missing().length > 0) {
