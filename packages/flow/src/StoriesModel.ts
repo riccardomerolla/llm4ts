@@ -16,7 +16,7 @@ import type { LlmError } from "@llm4ts/core/Errors"
 import { type BoardSyncShape } from "./BoardSync.ts"
 import { type GateLogDir } from "./Gates.ts"
 import type { ContextOptions, FlowContextShape } from "./FlowContext.ts"
-import { StoryFailed, type FlowError } from "./FlowError.ts"
+import { StoryFailed, StoryFailureKind, type FlowError } from "./FlowError.ts"
 import { Info, JudgedDimension, type FlowEventsShape } from "./FlowEvents.ts"
 import { type ControlInboxShape } from "./Control.ts"
 import { type GitToolShape } from "./GitTool.ts"
@@ -147,6 +147,8 @@ export class StoryOutcome extends Schema.Class<StoryOutcome>("StoryOutcome")({
   branch: Schema.optionalKey(Schema.String),
   /** Failure reason, or what a waiting story waits for. */
   reason: Schema.optionalKey(Schema.String),
+  /** What stopped a failed story, when the executor knows; `reason` is the text of it. */
+  failure: Schema.optionalKey(StoryFailureKind),
   judge: Schema.optionalKey(Schema.String),
   /** The roster executor(s) that coded the story, in order ("codex → claude"). */
   executor: Schema.optionalKey(Schema.String),
@@ -942,8 +944,8 @@ export const setupRecoveryPrompt = (command: string): string =>
     "perimeter violation. If it cannot be made ready from here, say why in one paragraph."
   ].join("\n")
 
-export const failed = (story: Story, reason: string): StoryFailed =>
-  StoryFailed.make({ story: story.id, reason })
+export const failed = (story: Story, kind: StoryFailureKind, reason: string): StoryFailed =>
+  StoryFailed.make({ story: story.id, reason, kind })
 
 /** What the story scheduler can say about stories it is not starting. */
 export interface LaunchPicture {

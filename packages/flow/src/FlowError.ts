@@ -302,9 +302,22 @@ export class Stalled extends Schema.TaggedError<Stalled>()("Stalled", {
   }
 }
 
+/** What stopped a story, for a caller that decides by it instead of reading `reason`. */
+export const StoryFailureKind = Schema.Literals([
+  "setup",
+  "red-phase",
+  "gates",
+  "judge",
+  "rescue",
+  "merge"
+])
+export type StoryFailureKind = typeof StoryFailureKind.Type
+
 export class StoryFailed extends Schema.TaggedError<StoryFailed>()("StoryFailed", {
   story: Schema.String,
-  reason: Schema.String
+  reason: Schema.String,
+  /** Absent on a failure raised before 4.19, and on one rethrown from a story's recorded outcome. */
+  kind: Schema.optionalKey(StoryFailureKind)
 }) {
   get message(): string {
     return `story '${this.story}' failed: ${this.reason}`

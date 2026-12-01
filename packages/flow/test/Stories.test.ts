@@ -2926,6 +2926,7 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       const report = yield* implementStoriesFlow(context, options)
       assert.strictEqual(report.stories[0]?.status, "failed")
       assert.include(report.stories[0]?.reason ?? "", "judge not cleared after a rescue")
+      assert.strictEqual(report.stories[0]?.failure, "rescue")
       assert.strictEqual(yield* Ref.get(turns), 1)
     })
   )
@@ -2941,6 +2942,7 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       const report = yield* implementStoriesFlow(context, options)
       assert.strictEqual(report.stories[0]?.status, "failed")
       assert.notInclude(report.stories[0]?.reason ?? "", "rescue")
+      assert.strictEqual(report.stories[0]?.failure, "judge")
     })
   )
 
