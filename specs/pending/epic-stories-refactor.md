@@ -6,7 +6,7 @@ Written by the agent that did the work, on 2026-12-01, for the owner to
 accept or correct. The text below this section is the plan as first
 written and is unchanged.
 
-Released in 4.19.0 and 4.20.0, with the follow-up in the release after.
+Released in 4.19.0 through 4.21.0.
 `docs/adr/0062-epic-stories-readable-entry-split-executor.md` is the record
 of what was built and why it differs from this plan.
 
@@ -14,24 +14,22 @@ of what was built and why it differs from this plan.
   in-process characterisation tests. Coverage is held per set of modules,
   not per file at the floors named below.
 - **Phase 0b:** done (Effect 4.1.7, released in 4.18.1).
-- **Phase 1:** done, except that the flags are a table read by one loop and
-  not an `effect/cli` command. The run's settings are `EpicSettings`; the
-  name `EpicRun` below was already taken.
+- **Phase 1:** done. The flags are an `effect/cli` command; arguments are
+  split first so that one of another layer is still passed on. The run's
+  settings are `EpicSettings`; the name `EpicRun` below was already taken.
 - **Phase 2:** done.
 - **Phase 3:** done. `StoryFailed.reason` is the tagged union.
 - **Phase 4:** done, except that the function-valued options are not
   services themselves; the process executor under the gates, the setup and
   the test gate is. `StoriesOptions` has a grouped form (`storiesOptions`) and the
   flat one is still accepted. `implementStory` is 167 lines.
-- **Phase 5:** the shell is split. The fork-facing modules are not exported
-  subpaths: a saved flow resolves `./lib/` through the shell's resolve
-  fallback instead.
+- **Phase 5:** done. The program is `@llm4ts/runner/EpicStories`, with
+  `EpicStoriesDebt` and `EpicStoriesRedPhase`; `flows/lib` re-exports them.
 - **Phase 6:** done. `runEpicStories` is a sequence of named phases.
 - **Phase 7:** done (ADR 0062, `docs/api.md`, guide 04, `flows/README.md`).
 
-**Waiting for the owner:** `effect/cli` for the flags, exported subpaths,
-and services for the function-valued options. The ADR's "Not decided here"
-says what each would cost.
+**Left as an option, on purpose:** the function-valued options are not
+services themselves. The ADR's "Not decided here" says why.
 
 ## Why
 

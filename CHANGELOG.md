@@ -1,5 +1,30 @@
 # Changelog
 
+## 4.21.0
+
+The last two items of the epic-stories refactor (ADR 0062). What a run does
+is unchanged.
+
+### Added
+
+- **`@llm4ts/runner/EpicStories`.** The epic-stories program is a package
+  module: `runEpicStories`, `EpicStoriesOptions`, the planner, the judge,
+  the gates and the flags, with `@llm4ts/runner/EpicStoriesDebt` and
+  `@llm4ts/runner/EpicStoriesRedPhase` beside it. A flow built on it
+  imports it by name and passes its own folder as `flowDir`, where
+  built-in kits are looked for. `flows/lib/epic-stories.ts`, `debt.ts` and
+  `red-phase.ts` re-export them, so nothing that imported those changes.
+- A flow saved from `llm4ts view epic-stories` now imports only package
+  subpaths and needs nothing beside it.
+
+### Changed
+
+- **The epic-stories flags are an `effect/cli` command.** They are declared
+  once and parsed by it. Every flag reads as before, and an argument that
+  is not an epic-stories flag is still passed on to the layer below.
+- `@llm4ts/runner` depends on `@effect/platform-node` (4.1.7), which the
+  command needs to run.
+
 ## 4.20.2
 
 ### Changed

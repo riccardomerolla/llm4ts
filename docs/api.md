@@ -163,6 +163,11 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   `storiesOptions` builds the options from their grouped form, and
   `StoryTuning` is a `Context.Reference` for the values a run rarely
   changes.
+- `@llm4ts/runner/EpicStories`, `EpicStoriesDebt` and
+  `EpicStoriesRedPhase` (ADR 0062): the epic-stories program
+  (`runEpicStories`, its `EpicStoriesOptions`, the planner, the judge, the
+  gates, the flags), its debt and hardening policy, and the red phase. A
+  flow built on it passes its own folder as `flowDir`.
 - `@llm4ts/flow/PrSummary`: structured pull-request titles and bodies.
 - `@llm4ts/flow/Judgment` (ADR 0017): what a flow does with a judgment.
   `JudgmentMode` is `observe | advise | act`, defaulting to observe whenever

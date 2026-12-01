@@ -104,24 +104,25 @@ plan, when you want a fresh start.
 
 ## Forking a larger flow
 
-Some built-ins keep their program in a shared library beside the flows.
-`epic-stories` is one: its entry says what a story is held to and lists the
-run's steps, then calls `runEpicStories` from `./lib/epic-stories`.
+`epic-stories` keeps its program in the library: its entry says what a
+story is held to and lists the run's steps, then calls `runEpicStories`
+from `@llm4ts/runner/EpicStories`.
 
 ```bash
 llm4ts view epic-stories > .llm4ts/flows/my-epic.ts
 llm4ts run my-epic --repo . -- --list
 ```
 
-The copy runs as it is. Its `./lib/` imports are not beside it, so the shell
-resolves them in its own installation (ADR 0062), the same way it resolves
-`@llm4ts/*` for a project that has not installed them. What you change is
-what the entry passes: another judge (`storyJudge`), another policy per
-story (`stories`), your own check before landing (`beforeLand`).
-`flows/epic-stories-board.ts` is such a fork, with its judge replaced.
+The copy runs as it is: everything it imports is a package subpath (ADR
+0062). What you change is what the entry passes: another judge
+(`storyJudge`), another policy per story (`stories`), your own check before
+landing (`beforeLand`). `flows/epic-stories-board.ts` is such a fork, with
+its judge replaced.
 
-A project that installs its own `@llm4ts/*` packages gets no fallback, so
-that the flow and its library load one installation: copy the built-in
-`flows/lib` beside your flow there.
+A built-in that still imports `./lib/<name>` (`epic-mvp`, `taskforce`)
+runs from a saved copy too, in a project that has not installed
+`@llm4ts/*` itself: the shell resolves that import in its own
+installation. A project with its own pins copies `flows/lib` beside the
+flow.
 
 Next: [5. Your first pack](05-your-first-pack.md).

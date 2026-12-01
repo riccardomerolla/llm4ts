@@ -45,14 +45,18 @@ from that plan.
    the registry is the decoder. A lint rule (`no-restricted-syntax` over
    the epic-stories shell and the `Stor*` modules) keeps it so.
    `EpicStoriesOptions` gains `environment`, default the process's own.
-   **The flags are a table, not an `effect/cli` command.** `parseEpicArgs`
-   reads a table of switches and valued flags in one loop, in place of
-   fourteen mutable bindings and a branch per flag. The plan moved it to
-   `effect/cli`. That module fails an argument it does not know with
-   `UnrecognizedOption` and has no pass-through, and these flags are parsed
-   in layers that hand what they do not know down a `rest` list
-   (`parseStoriesFlags`, `parseEpicArgs`, `resolveFlowInput`, and a fork's
-   own layer): a command would refuse exactly the flags the next layer owns.
+   **The flags are an `effect/cli` command, behind a split.** The flow's
+   flags are declared once with `Flag` and parsed by a `Command`. That
+   module fails an argument it does not know (`UnrecognizedOption`) and has
+   no pass-through, while these flags are parsed in layers that hand what
+   they do not know down a `rest` list. So `parseEpicArgs` first splits the
+   arguments by a table of the flow's own flags, checking each as it is
+   met, and gives the command only what is ours. A valued flag is a string
+   in the command and read by that table, so `--concurrency 3x` reads as it
+   always did. The command needs `FileSystem`, `Path`, `Terminal`,
+   `ChildProcessSpawner` and `Stdio`, so the module provides
+   `NodeServices.layer` and `@llm4ts/runner` now depends on
+   `@effect/platform-node`.
 3. **Review strictness is one value.** `StoryReviewPolicy`
    (`storyReviewPolicyOf`, pure) says where the lenses run, which read a
    story, what sends it back, and what becomes of its leftovers (`defer`,
@@ -86,27 +90,31 @@ from that plan.
    **This breaks a library caller** that reads `reason` as a string or
    builds a `StoryFailed` from one; nothing in this repository did outside
    the executor and the red phase.
-6. **The shell splits along its own sections.** `flows/lib/epic-stories.ts`
-   keeps the program and re-exports `epic-stories-flags`, `-epics`,
-   `-seats`, `-blocked`, `-plan`, `-refine`, `-judge`, `-setup` and
-   `-gates`. They are flat files beside it, not a folder, because the build
-   ships `flows/lib/*.ts` flat. Inside the program, the landing and the
-   deferred round are named steps.
+6. **The program is a package module, split along its sections.**
+   `@llm4ts/runner/EpicStories` is the program and its phases, and
+   re-exports its sections by name: `EpicStoriesFlags`, `-Epics`, `-Seats`,
+   `-Blocked`, `-Plan`, `-Refine`, `-Judge`, `-Setup` and `-Gates`, each
+   internal (ADR 0050). `EpicStoriesDebt` and `EpicStoriesRedPhase` are
+   public beside it. `flows/lib/epic-stories.ts`, `debt.ts` and
+   `red-phase.ts` re-export them, so the other built-in flows, the kits
+   and the tests import what they always did. The plan's recommendation
+   was policy in `flow` and node wiring in `runner`; the program resolves
+   seats, runs processes and reads transcripts, so all of it is node
+   wiring. This puts one flow's program into the package whose rule is to
+   stay thin: the price of a fork importing it by name.
 7. **The entry is the flow.** `flows/epic-stories.ts` spells out what a
    story is held to in each of its three modes and lists the run's steps
    where the program starts, then calls `runEpicStories` with those choices
    by name. `view` is unchanged: it prints the source, and the source is
    now worth printing.
-8. **A saved copy runs, with no new public surface.** The resolve fallback
-   the shell registers for a project flow (ADR 0006) also retries a
-   `./lib/<name>` import in the shell's own `flows/lib`. It is registered
-   only for a project without its own `@llm4ts/runner`, so the library and
-   the flow load one installation. The pack smoke saves
-   `llm4ts view epic-stories` into a bare project and runs it. The plan
-   moved the fork-facing modules to exported subpaths of `@llm4ts/runner`;
-   that would have put a flow's program and a hundred names into a package
-   whose rule is to stay thin, to solve what a few lines of resolver solve.
-
+8. **A saved copy runs.** The entry imports only `@llm4ts/runner`
+   subpaths and passes its own folder as `flowDir` (where built-in kits
+   are looked for), so a copy saved from `view` needs nothing beside it.
+   For a built-in that still keeps its program in `flows/lib`, the resolve
+   fallback the shell registers for a project flow (ADR 0006) also retries
+   a `./lib/<name>` import in the shell's own `flows/lib`; it is registered
+   only for a project without its own `@llm4ts/runner`. The pack smoke
+   saves `llm4ts view epic-stories` into a bare project and runs it.
 9. **Options have a grouped form.** `storiesOptions` builds the executor's
    options from `workspace`, `checks`, `review`, `judgment`, `tasks` and
    `scheduling`, and the program calls the executor that way. The flat
@@ -136,53 +144,25 @@ from that plan.
   from about 1,200: it seats the story, sets up the worktree, builds the
   gates, runs the tasks, reviews, and writes what was deferred, each a
   named call. It has no mutable binding left.
-- `flows/lib/epic-stories.ts` is the program and its phases.
+- `packages/runner/src/EpicStories.ts` is the program and its phases.
   `runEpicStories` is 263 lines, from 723: it chooses the run (`chooseRun`),
   resolves the seats, loads the plan, applies retros, chooses the unit
   (`chooseUnit`), resolves the gates, then lands (`landFinishedEpic`) or
   runs the unit (`unitRunner`) and its deferred round (`runDeferredRound`).
   The steps share one record, `EpicProgram`.
-- A project with its own `@llm4ts/*` pins still has to copy `flows/lib`
-  beside a saved flow: the fallback is not registered there, on purpose.
+- `@llm4ts/runner` gains three public subpaths and a dependency on
+  `@effect/platform-node`.
 - The executor's steps take records of a dozen fields. That is the honest
   size of what they share; it is now written down per step.
 
 ## Not decided here
 
-Three things the plan asked for are not built. Each was tried or measured,
-and each runs into something the plan itself rules out, so each waits for
-the owner's word:
-
-- **`effect/cli` for the flags** (plan, phase 1). Two facts, both checked
-  against the pinned 4.1.7 source. Its parser fails an argument it does not
-  know (`CliError.UnrecognizedOption`) and has no pass-through, while these
-  flags are parsed in layers that hand unknown ones down. And running any
-  command, or any single `Flag`'s parser, requires `FileSystem | Path |
-Terminal | ChildProcessSpawner | Stdio`, which come from
-  `@effect/platform-node`: a dependency the shell has and the flows, `flow`
-  and `runner` do not. Adopting it means one command that declares every
-  layer's flags, a new runtime dependency for every epic flow, and stricter
-  integers than `--concurrency` and `--review-rounds` accept today. The
-  plan's own bar is "no new flag, stage, prompt or default" and unchanged
-  behaviour.
-- **Fork-facing modules as exported subpaths** (plan, phase 5, and the
-  first of its "Decisions for the owner"). Decision 8 reaches the same end,
-  a saved flow that runs, without them. Moving the program into
-  `@llm4ts/runner` is still open if a fork should import it by package
-  name; it puts one flow's 3,000 lines and about a hundred names into the
-  package whose rule is to stay thin.
-- **`Context.Service`s for the function-valued options** (plan, phase 4):
-  the story gates, the worktree setup, the test gate, the story judge. What
-  was replaceable underneath three of them is now a service: the program
-  takes the `ProcessExecutor` service for the gates, the setup, the test
-  gate and the Node preflight, Node's own when none is provided, in place
-  of a global. The options themselves stay options: each is built per unit
-  from that unit's plan, state folder and events, so its layer would be
-  rebuilt per unit, which is what an option already is, and a service
-  beside the option would be a second way to say the same thing.
-
-Also open:
-
+- **`Context.Service`s for the function-valued options themselves** (the
+  story gates, the worktree setup, the test gate, the story judge). What
+  was replaceable underneath three of them is a service (decision 12). The
+  options stay options: each is built per unit from that unit's plan,
+  state folder and events, so its layer would be rebuilt per unit, which
+  is what an option already is.
 - The repository's `pnpm typecheck` does not run the Effect language
   service's diagnostics, locally or in CI, because nothing patches the
   compiler (`pnpm effect:patch` is not part of install). Patched, it
