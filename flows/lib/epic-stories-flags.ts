@@ -1,4 +1,8 @@
 // The operator's flags for epic-stories: what each means and how they are read. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Command, Flag } from "effect/cli"
+import * as Option from "effect/Option"
+import * as Ref from "effect/Ref"
 import * as Effect from "effect/Effect"
 import { type FlowError } from "@llm4ts/flow/FlowError"
 import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
@@ -185,19 +189,105 @@ const isSwitch = (argument: string): argument is keyof typeof switches =>
   Object.hasOwn(switches, argument)
 
 /**
+ * The flow's flags as an `effect/cli` command (ADR 0062): the one
+ * declaration of what they are, and what parses them. A valued flag is a
+ * string here and read by the table above, so `--concurrency 3x` keeps
+ * reading as it always did.
+ */
+const epicFlags = {
+  planOnly: Flag.Boolean("plan-only").pipe(Flag.withDefault(false)),
+  failFast: Flag.Boolean("fail-fast").pipe(Flag.withDefault(false)),
+  deferFindings: Flag.Boolean("defer-findings").pipe(Flag.withDefault(false)),
+  keepWorktrees: Flag.Boolean("keep-worktrees").pipe(Flag.withDefault(false)),
+  list: Flag.Boolean("list").pipe(Flag.withDefault(false)),
+  refine: Flag.Boolean("refine").pipe(Flag.withDefault(false)),
+  epic: Flag.String("epic").pipe(Flag.optional),
+  concurrency: Flag.String("concurrency").pipe(Flag.optional),
+  taskConcurrency: Flag.String("task-concurrency").pipe(Flag.optional),
+  mergeRevisions: Flag.String("merge-revisions").pipe(Flag.optional),
+  reviewAt: Flag.String("review-at").pipe(Flag.optional),
+  judgeRounds: Flag.String("review-rounds").pipe(Flag.optional),
+  land: Flag.String("land").pipe(Flag.optional)
+}
+
+interface EpicFlagValues {
+  readonly planOnly: boolean
+  readonly failFast: boolean
+  readonly deferFindings: boolean
+  readonly keepWorktrees: boolean
+  readonly list: boolean
+  readonly refine: boolean
+  readonly epic: Option.Option<string>
+  readonly concurrency: Option.Option<string>
+  readonly taskConcurrency: Option.Option<string>
+  readonly mergeRevisions: Option.Option<string>
+  readonly reviewAt: Option.Option<string>
+  readonly judgeRounds: Option.Option<string>
+  readonly land: Option.Option<string>
+}
+
+/** The name each valued flag has in the command; `--judge-rounds` is `--review-rounds` there. */
+const commandName: Readonly<Record<(typeof valuedKeys)[number], string>> = {
+  epic: "--epic",
+  concurrency: "--concurrency",
+  taskConcurrency: "--task-concurrency",
+  mergeRevisions: "--merge-revisions",
+  reviewAt: "--review-at",
+  judgeRounds: "--review-rounds"
+}
+
+/** Parses arguments that are all this flow's own, each valued flag as `--flag=value`. */
+const parseOwnFlags = (own: ReadonlyArray<string>): Effect.Effect<EpicFlagValues, ScriptUsage> =>
+  Effect.gen(function* () {
+    const seen = yield* Ref.make(Option.none<EpicFlagValues>())
+    const command = Command.make("epic-stories", epicFlags, (values) =>
+      Ref.set(seen, Option.some(values))
+    )
+    yield* Command.runWith(command, { version: "0", renderErrors: false })(own)
+    const values = yield* Ref.get(seen)
+    return yield* Option.match(values, {
+      onNone: () => Effect.fail(ScriptUsage.make({ message: epicUsage })),
+      onSome: Effect.succeed
+    })
+  }).pipe(
+    Effect.catch((error) =>
+      error._tag === "ScriptUsage"
+        ? Effect.fail(error)
+        : Effect.fail(ScriptUsage.make({ message: `${String(error)}\n${epicUsage}` }))
+    ),
+    Effect.provide(NodeServices.layer)
+  )
+
+/** What a valued flag read as, once the command gave its text; undefined when it was not given. */
+const valueOf = <K extends (typeof valuedKeys)[number]>(
+  key: K,
+  raw: Option.Option<string>
+): NonNullable<EpicArgs[K]> | undefined =>
+  Option.match(raw, {
+    onNone: () => undefined,
+    onSome: (text) => {
+      const reading = valued[key].read(text, commandName[key])
+      return reading._tag === "Read" ? reading.value : undefined
+    }
+  })
+
+/**
  * The flow's own flags, taken out before the shared `--repo`/prompt parsing
  * sees the rest. An argument that is not one of ours is passed on, never
- * refused: the layer below owns it.
+ * refused: the layer below owns it, and `effect/cli` would fail it. So the
+ * arguments are split first, each of ours checked as it is met, and the
+ * command parses what is ours.
  */
 export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicArgs, ScriptUsage> =>
   Effect.suspend(() => {
     const usage = (why: string) => ScriptUsage.make({ message: `${why}\n${epicUsage}` })
-    const set: { -readonly [K in keyof EpicArgs]?: EpicArgs[K] } = {}
+    // One entry per flag, the last occurrence winning, as it always has.
+    const own = new Map<string, string>()
     const rest: Array<string> = []
     for (let index = 0; index < argv.length; index += 1) {
       const argument = argv[index] ?? ""
       if (isSwitch(argument)) {
-        set[switches[argument]] = true
+        own.set(argument, argument)
         continue
       }
       if (argument === "--land" || argument.startsWith("--land=")) {
@@ -206,7 +296,7 @@ export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicAr
         if (branch.length === 0) {
           return Effect.fail(usage("--land= needs a branch name"))
         }
-        set.land = branch
+        own.set("--land", `--land=${branch}`)
         continue
       }
       const flag = valuedFlagOf(argument)
@@ -217,28 +307,32 @@ export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicAr
       if (flag.attached === undefined) {
         index += 1
       }
-      const reading = valued[flag.key].read(flag.attached ?? argv[index], flag.name)
-      if (reading._tag === "Refused") {
-        return Effect.fail(usage(reading.why))
+      const raw = flag.attached ?? argv[index]
+      const reading = valued[flag.key].read(raw, flag.name)
+      if (reading._tag === "Refused" || raw === undefined) {
+        return Effect.fail(usage(reading._tag === "Refused" ? reading.why : flag.name))
       }
-      Object.assign(set, { [flag.key]: reading.value })
+      own.set(commandName[flag.key], `${commandName[flag.key]}=${raw}`)
     }
-    return Effect.succeed({
-      planOnly: set.planOnly ?? false,
-      failFast: set.failFast ?? false,
-      concurrency: set.concurrency,
-      judgeRounds: set.judgeRounds,
-      reviewAt: set.reviewAt,
-      reviewRounds: set.judgeRounds,
-      deferFindings: set.deferFindings ?? false,
-      mergeRevisions: set.mergeRevisions,
-      taskConcurrency: set.taskConcurrency,
-      land: set.land,
-      keepWorktrees: set.keepWorktrees ?? false,
-      list: set.list ?? false,
-      epic: set.epic,
-      refine: set.refine ?? false,
-      rest
+    return Effect.map(parseOwnFlags([...own.values()]), (values): EpicArgs => {
+      const judgeRounds = valueOf("judgeRounds", values.judgeRounds)
+      return {
+        planOnly: values.planOnly,
+        failFast: values.failFast,
+        concurrency: valueOf("concurrency", values.concurrency),
+        judgeRounds,
+        reviewAt: valueOf("reviewAt", values.reviewAt),
+        reviewRounds: judgeRounds,
+        deferFindings: values.deferFindings,
+        mergeRevisions: valueOf("mergeRevisions", values.mergeRevisions),
+        taskConcurrency: valueOf("taskConcurrency", values.taskConcurrency),
+        land: Option.getOrUndefined(values.land),
+        keepWorktrees: values.keepWorktrees,
+        list: values.list,
+        epic: valueOf("epic", values.epic),
+        refine: values.refine,
+        rest
+      }
     })
   })
 
