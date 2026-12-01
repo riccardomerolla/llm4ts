@@ -1,3 +1,4 @@
+// @internal: the flags of the epic-stories flow
 // The operator's flags for epic-stories: what each means and how they are read. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Command, Flag } from "effect/cli"
@@ -9,7 +10,7 @@ import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { settingGiven, settingValue } from "@llm4ts/flow/Settings"
 import type { StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { deferredPath } from "@llm4ts/flow/Stories"
-import { ScriptUsage } from "@llm4ts/runner"
+import { ScriptUsage } from "./index.ts"
 
 export interface EpicArgs {
   readonly planOnly: boolean

@@ -1,3 +1,4 @@
+// @internal: app directory and worktree setup, for EpicStories
 // Where the application lives in a checkout, and how a story's worktree is made ready. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import { readdir } from "node:fs/promises"
 import { isAbsolute, join, normalize } from "node:path"
@@ -7,8 +8,8 @@ import { type FlowError } from "@llm4ts/flow/FlowError"
 import { type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
 import type { Pack } from "@llm4ts/flow/Pack"
 import { settingGiven, settingValue } from "@llm4ts/flow/Settings"
-import type { ReviewResult } from "@llm4ts/runner"
-import { FlowAborted, ScriptUsage, lintCommand } from "@llm4ts/runner"
+import type { ReviewResult } from "./index.ts"
+import { FlowAborted, ScriptUsage, lintCommand } from "./index.ts"
 
 /** Folders never taken for the application: dependencies, build output, llm4ts state. */
 const ignoredAppDirs = new Set(["node_modules", "dist", "build", "out", "coverage"])

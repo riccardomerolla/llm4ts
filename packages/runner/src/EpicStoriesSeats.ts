@@ -1,12 +1,13 @@
+// @internal: seat settings for EpicStories
 // Seat settings for epic-stories: a local coder server, its health, and where worktrees go. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
-import { httpProbe } from "@llm4ts/runner/ExecutorRoster"
+import { httpProbe } from "./ExecutorRoster.ts"
 import { join } from "node:path"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import { type FlowError } from "@llm4ts/flow/FlowError"
 import { Info, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
 import { settingValue } from "@llm4ts/flow/Settings"
-import { FlowAborted } from "@llm4ts/runner"
+import { FlowAborted } from "./index.ts"
 
 /**
  * The local single-model server a coder seat points at, if any: pi's

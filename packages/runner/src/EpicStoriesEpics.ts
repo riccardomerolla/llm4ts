@@ -1,3 +1,4 @@
+// @internal: the epics of a repository, for EpicStories
 // The epics of a repository: listing them, choosing one, and what a run of it does next. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -18,7 +19,7 @@ import { StoryState, StoryStateVersion } from "@llm4ts/flow/Stories"
 import type { StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { makeStoryPlanStore, parseStoryPlan } from "@llm4ts/flow/StoryPlan"
 import { validateStoryPlan } from "@llm4ts/flow/StoryPlan"
-import { ScriptUsage } from "@llm4ts/runner"
+import { ScriptUsage } from "./index.ts"
 
 /** One epic under `.llm4ts/epics/`, as `--list` shows it. */
 export interface EpicSummary {

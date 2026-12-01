@@ -11,7 +11,8 @@
 // This file is the flow: what a story is held to is chosen below, and the
 // run's steps are listed where the program starts. To fork it, save it under
 // .llm4ts/flows/ (`llm4ts view epic-stories > .llm4ts/flows/my-epic.ts`) and
-// change what is passed to `runEpicStories`; `flows/README.md` has every
+// change what is passed to `runEpicStories`: everything it imports comes
+// from `@llm4ts/runner`, so the copy needs nothing beside it; `flows/README.md` has every
 // flag and setting, and `epicUsage` prints them on a wrong flag.
 //
 // Seats: LLM4TS_REASONER (default claude) splits the epic, reviews and
@@ -20,18 +21,18 @@
 import * as Effect from "effect/Effect"
 import { runFlowMain } from "@llm4ts/runner"
 import {
-  hardenAfterUnit,
-  hardenFeedback,
-  parseStoriesFlags,
-  testsDebtAfterUnit
-} from "./lib/debt.ts"
-import {
   deferringTestsJudge,
   rubricStoryJudge,
   runEpicStories,
   type EpicStoriesOptions
-} from "./lib/epic-stories.ts"
-import { storiesTestFirst } from "./lib/red-phase.ts"
+} from "@llm4ts/runner/EpicStories"
+import {
+  hardenAfterUnit,
+  hardenFeedback,
+  parseStoriesFlags,
+  testsDebtAfterUnit
+} from "@llm4ts/runner/EpicStoriesDebt"
+import { storiesTestFirst } from "@llm4ts/runner/EpicStoriesRedPhase"
 
 const program = Effect.gen(function* () {
   // The one place this flow reads the process: its flags and its settings.
@@ -81,7 +82,9 @@ const program = Effect.gen(function* () {
     // The judge's agent takes the coder's seat for one turn before a story fails (ADR 0054).
     rescue: flags.rescue,
     argv: flags.argv,
-    environment: process.env
+    environment: process.env,
+    // Built-in kits are looked for from this flow's folder.
+    flowDir: import.meta.dirname
   })
 })
 

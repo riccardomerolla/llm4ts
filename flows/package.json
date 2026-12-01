@@ -37,7 +37,6 @@
     "taskforce": "node --experimental-strip-types taskforce.ts"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
     "@llm4ts/core": "workspace:*",
     "@llm4ts/flow": "workspace:*",
     "@llm4ts/runner": "workspace:*",

@@ -1,3 +1,4 @@
+// @internal: an epic's gates, for EpicStories
 // The gates of an epic: which commands, read from where, and how they run. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import { join } from "node:path"
 import * as Duration from "effect/Duration"
@@ -9,7 +10,7 @@ import { type FixPromptOptions } from "@llm4ts/flow/Review"
 import { gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingValue } from "@llm4ts/flow/Settings"
 import { defaultStallRepeats, type StallOptions } from "@llm4ts/flow/Stall"
-import { openPack } from "@llm4ts/runner"
+import { openPack } from "./index.ts"
 
 export const defaultGateCommands: ReadonlyArray<ReadonlyArray<string>> = [
   ["pnpm", "typecheck"],

@@ -1,3 +1,4 @@
+// @internal: the BLOCKED_ON second opinion, for EpicStories
 // The second opinion on a coder's BLOCKED_ON claim. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import { join } from "node:path"
 import * as Effect from "effect/Effect"

@@ -1,3 +1,4 @@
+// @internal: the story judge, for EpicStories
 // The story judge: its rubric, what it is told about a story, and its verdict. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import * as Effect from "effect/Effect"
 import { Dimension, Sample, type EvalResult } from "@llm4ts/core/eval/Eval"
@@ -10,7 +11,7 @@ import { ReviewIssue, reviewRulesPreamble } from "@llm4ts/flow/Review"
 import type { StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { dependenciesOf, type Story } from "@llm4ts/flow/StoryPlan"
 import { testsExcuseOf } from "@llm4ts/flow/StoryPlan"
-import { FlowLlmError, ReviewResult } from "@llm4ts/runner"
+import { FlowLlmError, ReviewResult } from "./index.ts"
 
 export const storyDimensions: ReadonlyArray<Dimension> = [
   Dimension.make({

@@ -1,3 +1,4 @@
+// @internal: refine rounds, for EpicStories
 // Refine rounds (ADR 0021): follow-up stories planned from feedback on a finished epic. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import { join } from "node:path"
 import * as Effect from "effect/Effect"
@@ -21,13 +22,13 @@ import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import type { StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { makeStoryPlanStore } from "@llm4ts/flow/StoryPlan"
 import { validateStoryPlan } from "@llm4ts/flow/StoryPlan"
-import type { FlowLlmError } from "@llm4ts/runner"
-import { ScriptUsage } from "@llm4ts/runner"
+import type { FlowLlmError } from "./index.ts"
+import { ScriptUsage } from "./index.ts"
 
-import type { EpicChoice, EpicSummary, RoundOnDisk } from "./epic-stories-epics.ts"
-import { roundDir } from "./epic-stories-epics.ts"
-import { epicUsage } from "./epic-stories-flags.ts"
-import { epicIdFor, orientationBlock, pruneUnknownAnchors } from "./epic-stories-plan.ts"
+import type { EpicChoice, EpicSummary, RoundOnDisk } from "./EpicStoriesEpics.ts"
+import { roundDir } from "./EpicStoriesEpics.ts"
+import { epicUsage } from "./EpicStoriesFlags.ts"
+import { epicIdFor, orientationBlock, pruneUnknownAnchors } from "./EpicStoriesPlan.ts"
 
 export interface RefinePlanInputs {
   readonly epicId: string

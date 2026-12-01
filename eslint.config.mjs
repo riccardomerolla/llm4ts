@@ -145,11 +145,7 @@ export default [
   {
     // The epic-stories program reads the process once, at its entry: flags
     // and settings reach everything else as values (`EpicSettings`).
-    files: [
-      "flows/lib/epic-stories.ts",
-      "flows/lib/epic-stories-*.ts",
-      "packages/flow/src/Stor*.ts"
-    ],
+    files: ["packages/runner/src/EpicStories*.ts", "packages/flow/src/Stor*.ts"],
     rules: {
       "no-restricted-syntax": [
         "error",

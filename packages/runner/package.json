@@ -20,6 +20,9 @@
     "./Cli": "./dist/Cli.js",
     "./Connectors": "./dist/Connectors.js",
     "./Doctor": "./dist/Doctor.js",
+    "./EpicStories": "./dist/EpicStories.js",
+    "./EpicStoriesDebt": "./dist/EpicStoriesDebt.js",
+    "./EpicStoriesRedPhase": "./dist/EpicStoriesRedPhase.js",
     "./EventPresentation": "./dist/EventPresentation.js",
     "./ExecutorRoster": "./dist/ExecutorRoster.js",
     "./FlowArgs": "./dist/FlowArgs.js",
@@ -70,6 +73,7 @@
     "typescript"
   ],
   "dependencies": {
+    "@effect/platform-node": "4.1.7",
     "@llm4ts/core": "workspace:*",
     "@llm4ts/flow": "workspace:*"
   },

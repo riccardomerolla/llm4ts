@@ -1,3 +1,4 @@
+// @internal: the story planner, for EpicStories
 // The story planner: its instructions, its schema, and the plan it returns. Part of the epic-stories shell (`epic-stories.ts` re-exports it).
 import * as Effect from "effect/Effect"
 import type { LlmServiceShape } from "@llm4ts/core/LlmService"
@@ -9,7 +10,7 @@ import { testPaths } from "@llm4ts/flow/TestEvidence"
 import { type GitToolShape } from "@llm4ts/flow/GitTool"
 import { stableHash } from "@llm4ts/flow/Plan"
 import { StoryPlan, isSafeAnchor, pruneReadFirst } from "@llm4ts/flow/StoryPlan"
-import type { FlowLlmError } from "@llm4ts/runner"
+import type { FlowLlmError } from "./index.ts"
 
 /** A readable, stable epic id: the first words of the epic plus a content hash. */
 export const epicIdFor = (epic: string): string => {

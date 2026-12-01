@@ -40,10 +40,16 @@ export default defineConfig({
         branches: 77,
         // The story executor and the epic-stories shell (ADR 0062), each
         // set of modules held a little under where the refactor left it.
-        // `flows/lib/epic-stories.ts`, the program, is run by the smokes as
+        // `EpicStories.ts`, the program, is run by the smokes as
         // a child process, which in-process coverage cannot see.
         "packages/flow/src/Stor*.ts": { lines: 92, statements: 92, functions: 90, branches: 80 },
-        "flows/lib/epic-stories-*.ts": { lines: 94, statements: 94, functions: 84, branches: 86 }
+        "packages/runner/src/EpicStories{Flags,Epics,Seats,Blocked,Plan,Refine,Judge,Setup,Gates}.ts":
+          {
+            lines: 94,
+            statements: 94,
+            functions: 84,
+            branches: 86
+          }
       },
       include: ["packages/**/src/**/*.ts", "flows/**/*.ts", "kits/**/*.ts"],
       exclude: [
