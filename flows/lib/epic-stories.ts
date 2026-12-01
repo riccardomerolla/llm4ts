@@ -25,7 +25,7 @@ import { TranscriptEntry } from "@llm4ts/flow/Transcript"
 import { runAction } from "@llm4ts/flow/RefineRound"
 import { EpicRun, appendEpicRun, readEpicRuns } from "@llm4ts/flow/EpicRuns"
 import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
-import { type EpicReport } from "@llm4ts/flow/Stories"
+import { type EpicReport, StoryTuning, type StoryTuningShape } from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingGiven } from "@llm4ts/flow/Settings"
 import { loadTranscript, nodeTranscriptFiles } from "@llm4ts/runner/Transcripts"
@@ -457,14 +457,11 @@ export interface EpicSettings {
   readonly gateRun: GateRunOptions
   /** `LLM4TS_SETUP_AGENT`: a failed worktree setup gets one coder turn. */
   readonly setupAgent: boolean
+  /** The executor's tuning, provided around it as `StoryTuning` rather than passed through. */
+  readonly tuning: StoryTuningShape
   /** The executor options the flags and the environment set; a flow's policy goes over them. */
   readonly executor: Pick<
     StoriesOptions,
-    | "fix"
-    | "votes"
-    | "fixer"
-    | "stall"
-    | "contextChars"
     | "reviewAt"
     | "reviewRounds"
     | "judgeRounds"
@@ -488,12 +485,14 @@ export const epicSettingsOf = (
     contextBudget: budget(environment),
     gateRun: gateRunOptions(environment),
     setupAgent: setupAgentEnabled(environment),
-    executor: {
+    tuning: {
       fix: fixPromptOptions(environment),
       ...reviewVotes(environment),
       ...reviewFixer(environment),
       stall: stallOptions(environment),
-      ...storyContextChars(environment),
+      ...storyContextChars(environment)
+    },
+    executor: {
       ...reviewOptions(flags.reviewAt, flags.reviewRounds, environment),
       ...mergeRevisionsOption(flags.mergeRevisions, environment),
       ...taskConcurrencyOption(flags.taskConcurrency, environment),
@@ -1091,7 +1090,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                 ...(options.rescue === true ? { rescue: true } : {}),
                 ...(options.stories === undefined ? {} : options.stories(unitContext(work)))
               }
-            )
+            ).pipe(Effect.provideService(StoryTuning, settings.tuning))
           const summarize = (
             work: { readonly stateDir: string; readonly label: string },
             report: EpicReport

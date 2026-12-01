@@ -33,6 +33,8 @@ import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
 import { isOutageMessage } from "./TransientRetry.ts"
 import { attr } from "./Spans.ts"
 import {
+  StoryTuning,
+  withTuning,
   StoryStateVersion,
   StoryState,
   RedTestsVersion,
@@ -65,6 +67,8 @@ import {
 } from "./StoriesModel.ts"
 
 export {
+  StoryTuning,
+  withTuning,
   ExcusedDimension,
   StoryVerdict,
   StoryStateVersion,
@@ -103,6 +107,7 @@ export {
   launchSummary
 } from "./StoriesModel.ts"
 export type {
+  StoryTuningShape,
   StorySeats,
   RedPhase,
   StoryWhereabouts,
@@ -114,8 +119,10 @@ export type {
 
 export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(function* (
   context: FlowContextShape,
-  options: StoriesOptions
+  given: StoriesOptions
 ): Effect.fn.Return<EpicReport, FlowError> {
+  // Tuning the flow provided around this call fills what the options leave unset.
+  const options = withTuning(given, yield* StoryTuning)
   const plan = yield* validateStoryPlan(options.plan)
   const { files } = options
   const events = context.events

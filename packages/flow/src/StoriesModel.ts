@@ -4,6 +4,7 @@
  * report schemas, the prompts, the options, and the pure helpers over them.
  * `Stories.ts` re-exports the public names; nothing else imports this.
  */
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
@@ -889,6 +890,27 @@ export const combined = (first: ReviewResult, second: ReviewResult): ReviewResul
  * Markdown list per story under the executor's state directory, absent when
  * nothing was deferred.
  */
+/**
+ * The executor's tuning: what a run rarely changes and no step of a flow
+ * needs to name. A `Context.Reference`, so a flow provides it once around
+ * the executor instead of threading each value through its options; an
+ * option of the same name, when given, wins.
+ */
+export type StoryTuningShape = Pick<
+  StoriesOptions,
+  "contextChars" | "fix" | "stall" | "votes" | "fixer"
+>
+
+export const StoryTuning = Context.Reference<StoryTuningShape>("@llm4ts/flow/Stories/StoryTuning", {
+  defaultValue: () => ({})
+})
+
+/** The options with every tuning value they leave unset taken from `tuning`. */
+export const withTuning = (options: StoriesOptions, tuning: StoryTuningShape): StoriesOptions => ({
+  ...tuning,
+  ...options
+})
+
 export const deferredPath = (stateDir: string, storyId: string): string =>
   join(stateDir, `stories/${storyId}.deferred.md`)
 

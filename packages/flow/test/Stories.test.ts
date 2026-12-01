@@ -24,7 +24,12 @@ import { Committed, type GitToolShape } from "@llm4ts/flow/GitTool"
 import type { GitHubToolShape } from "@llm4ts/flow/GitHubTool"
 import { makeMemoryPlainFileStore, saveVersioned } from "@llm4ts/flow/Persistence"
 import { Plan, Task } from "@llm4ts/flow/Plan"
-import { correctnessReviewer, ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
+import {
+  adversarialReviewer,
+  correctnessReviewer,
+  ReviewIssue,
+  ReviewResult
+} from "@llm4ts/flow/Review"
 import { Reviewer } from "@llm4ts/flow/Reviewer"
 import { ReviewMemory, diffChunks, remember } from "@llm4ts/flow/Recheck"
 import {
@@ -48,7 +53,8 @@ import {
   redTestsNote,
   storyTaskPlanInstructions,
   type StoriesOptions,
-  type StorySeats
+  type StorySeats,
+  StoryTuning
 } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan, storyHash } from "@llm4ts/flow/StoryPlan"
 import { timedSeat } from "@llm4ts/flow/Timing"
@@ -2775,6 +2781,32 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       })
       yield* implementStoriesFlow(context, options)
       assert.strictEqual((yield* Ref.get(prompts)).length, 6)
+    })
+  )
+
+  it.effect("tuning provided around the executor fills what the options leave unset", () =>
+    Effect.gen(function* () {
+      const asked = (overrides: Partial<StoriesOptions>) =>
+        Effect.gen(function* () {
+          const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+          const harness = yield* makeHarness()
+          const base = yield* makeContext(harness)
+          const context: FlowContextShape = { ...base, reviewers: [lensSeat({}, prompts)] }
+          const options = yield* makeOptions(harness, single, context, {
+            reviewers: [
+              Reviewer.make({ name: adversarialReviewer.name, systemPrompt: "LENS:adv" })
+            ],
+            ...overrides
+          })
+          yield* implementStoriesFlow(context, options).pipe(
+            Effect.provideService(StoryTuning, { votes: 3 })
+          )
+          return (yield* Ref.get(prompts)).length
+        })
+      // Three votes of the adversarial lens on the one task, from the tuning alone.
+      assert.strictEqual(yield* asked({}), 3)
+      // An option of the same name wins.
+      assert.strictEqual(yield* asked({ votes: 1 }), 1)
     })
   )
 

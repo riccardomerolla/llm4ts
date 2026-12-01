@@ -863,7 +863,7 @@ describe("epic-stories flags and seats", () => {
     assert.isTrue(settings.deferring)
     assert.isTrue(settings.setupAgent)
     assert.strictEqual(Duration.toSeconds(settings.gateRun.timeout ?? Duration.zero), 60)
-    assert.strictEqual(settings.executor.votes, 3)
+    assert.strictEqual(settings.tuning.votes, 3)
     assert.strictEqual(settings.executor.reviewRounds, 5)
     assert.strictEqual(settings.executor.reviewAt, "story")
     assert.isTrue(settings.executor.deferNonBlocking)
@@ -871,7 +871,7 @@ describe("epic-stories flags and seats", () => {
     // Unset, nothing is invented: the executor's own defaults apply.
     const plain = epicSettingsOf(Effect.runSync(parseEpicArgs(["an epic"])), {})
     assert.isFalse(plain.deferring)
-    assert.isUndefined(plain.executor.votes)
+    assert.isUndefined(plain.tuning.votes)
     assert.isUndefined(plain.executor.deferNonBlocking)
     assert.isUndefined(plain.executor.reviewRounds)
   })
