@@ -5,11 +5,9 @@
 // target's gates run on the epic branch after every merge. Scheduling,
 // gating, resume and failure policy live here; seats come from `contextFor`.
 import * as Effect from "effect/Effect"
-import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
-import { makeChat } from "./Chat.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
 import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
 import { Info } from "./FlowEvents.ts"
@@ -22,10 +20,9 @@ import { scheduleStories } from "./StoryScheduler.ts"
 import { makeStoryWorkspace } from "./StoryWorkspace.ts"
 import { makeStoryIntegration } from "./StoryIntegration.ts"
 import { makeStoryGates } from "./StoryGates.ts"
-import { makeStoryTurns } from "./StoryTurns.ts"
+import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
-import { withContract, type ContractProfile } from "./AutonomyContract.ts"
 import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
 import { isOutageMessage } from "./TransientRetry.ts"
 import { attr } from "./Spans.ts"
@@ -38,17 +35,12 @@ import {
   StoryOutcome,
   EpicReport,
   renderEpicReport,
-  perimeterRules,
-  gateRules,
   storyPrompt,
-  watchForBlockedOn,
   deferredPath,
   reviewStatePath,
-  setupRecoveryPrompt,
   join,
   issueLines,
   failed,
-  type StorySeats,
   type StoriesOptions,
   type Interruption,
   type Completion
@@ -189,44 +181,26 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     FlowError,
     Scope.Scope
   > {
-    const seats = yield* options.contextFor(state.worktree, {
-      label: story.id,
-      ...(state.executor === undefined ? {} : { prefer: state.executor })
+    const {
+      seats,
+      roster,
+      blocked,
+      pushbacks,
+      storyContext,
+      git,
+      watchedSeats,
+      extra,
+      contractProfile,
+      system
+    } = yield* seatStory({
+      story,
+      plan,
+      state,
+      options,
+      files,
+      statePath: statePath(story),
+      epicCheckout: context.workDir
     })
-    const roster = seats.context.roster
-    const coderExecutor = roster === undefined ? undefined : yield* roster.executor
-    if (coderExecutor !== undefined && coderExecutor !== state.executor) {
-      yield* saveVersioned(
-        files,
-        statePath(story),
-        StoryStateVersion,
-        StoryState,
-        StoryState.make({ ...state, executor: coderExecutor })
-      )
-    }
-    const blocked = yield* Ref.make<string | undefined>(undefined)
-    const pushbacks = yield* Ref.make(0)
-    const storyContext: FlowContextShape = {
-      ...seats.context,
-      coder: watchForBlockedOn(seats.context.coder, blocked)
-    }
-    const git = storyContext.git
-    const watchedSeats: StorySeats = { ...seats, context: storyContext }
-    const extra = options.system === undefined ? undefined : yield* options.system(story)
-    const contractProfile: ContractProfile =
-      options.contract ??
-      (coderExecutor === undefined ? undefined : roster?.contractOf?.(coderExecutor)) ??
-      "full"
-    const system = withContract(
-      [
-        perimeterRules(story, { plan, worktree: state.worktree, epicCheckout: context.workDir }),
-        gateRules,
-        extra
-      ]
-        .filter((part): part is string => part !== undefined && part.trim().length > 0)
-        .join("\n\n"),
-      contractProfile
-    )
     /** What the coder claimed to have run and did not, task by task, for the judge. */
     const { checkEvidence, notes: evidenceNotes } = makeEvidenceCheck({
       story,
@@ -235,78 +209,47 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       appendFindings
     })
     const prompt = storyPrompt(story)
+    /** What every step of this story shares. */
+    const run = {
+      story,
+      plan,
+      state,
+      options,
+      files,
+      git,
+      epicBranch,
+      workspace,
+      storyContext,
+      watchedSeats,
+      system,
+      events,
+      lane: laneOf(story)
+    }
 
     // Catch up before setup: the epic may have changed the manifest too.
     yield* catchUp(story, git)
-    if (options.setup !== undefined) {
-      const setup = options.setup(state.worktree, laneOf(story))
-      yield* stage(
-        laneOf(story),
-        `story ${story.id}: setup`,
-        options.setupAgent !== true
-          ? setup
-          : setup.pipe(
-              Effect.catch((error) =>
-                isOutageMessage(error.message)
-                  ? Effect.fail(error)
-                  : Effect.gen(function* () {
-                      yield* laneOf(story).publish(
-                        Info.make({
-                          message: `story ${story.id}: setup failed; the coder gets one turn to make the worktree ready`
-                        })
-                      )
-                      const chat = yield* makeChat(seats.context.coder, {
-                        system,
-                        events: laneOf(story),
-                        agent: "coder"
-                      })
-                      yield* chat.ask(setupRecoveryPrompt(error.message))
-                      yield* setup.pipe(
-                        Effect.catch((again) =>
-                          Effect.fail(
-                            failed(
-                              story,
-                              "setup",
-                              `setup still fails after the coder's turn:\n${again.message}\n(first failure:\n${error.message})`
-                            )
-                          )
-                        )
-                      )
-                    })
-              )
-            )
-      )
-    }
+    yield* setUpWorktree({
+      story,
+      options,
+      worktree: state.worktree,
+      lane: laneOf(story),
+      coder: seats.context.coder,
+      system
+    })
 
     // The target's gates plus the perimeter: a stray path is a gate failure
     // the task review loop hands back to the coder before anything commits.
     const { storyBaseline, gatesAt, gates, triage, redTests } = yield* makeStoryGates({
-      story,
-      state,
-      git,
-      options,
-      files,
-      epicBranch,
-      workspace,
+      ...run,
       perimeterNow,
       inheritedByStory
     })
 
     const { coderTurn, guarded, repairPerimeter } = makeStoryTurns({
-      story,
-      plan,
-      state,
-      options,
-      git,
-      epicBranch,
+      ...run,
       gates,
       triage,
-      lane: laneOf(story),
       perimeterNow,
-      storyContext,
-      watchedSeats,
-      system,
-      events,
       blocked,
       pushbacks
     })
@@ -316,27 +259,16 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
 
     // The red tests, the task split, the task loop and what follows a red merge.
     const tasks = yield* runStoryTasks({
-      story,
-      plan,
-      state,
-      options,
+      ...run,
       context,
       roster,
-      git,
-      lane: laneOf(story),
       extra,
       contractProfile,
       gatesAt,
       storyBaseline,
-      files,
-      epicBranch,
-      workspace,
       policy,
       prompt,
       redTests,
-      storyContext,
-      watchedSeats,
-      system,
       taskConcurrency,
       mergeRevisions,
       mergeFailure,
@@ -355,19 +287,10 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
 
     // The story review with its judge, or the judge loop, and the rescue.
     const reviewed = yield* reviewStoryBranch({
-      story,
+      ...run,
       policy,
-      options,
-      files,
-      git,
-      epicBranch,
       emptyTree,
       workDir: context.workDir,
-      storyContext,
-      watchedSeats,
-      system,
-      events,
-      lane: laneOf(story),
       evidenceNotes,
       gates,
       triage,

@@ -5,31 +5,37 @@
  * pushed back or allowed to stop the story; a fix is committed only on
  * green gates; paths changed outside the perimeter are put back.
  */
-import type { GitToolShape } from "./GitTool.ts"
-import type { GateTriageOptions, ReviewResult } from "./Review.ts"
-import type { FlowEventsShape } from "./FlowEvents.ts"
-import type { StoryPlan } from "./StoryPlan.ts"
-import type { PerimeterCheck } from "./Perimeter.ts"
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as Ref from "effect/Ref"
-import { makeChat } from "./Chat.ts"
-import type { FlowContextShape } from "./FlowContext.ts"
-import { MissingDependency, PerimeterViolation, type FlowError } from "./FlowError.ts"
-import { Info } from "./FlowEvents.ts"
-import { withTimedRole } from "./Timing.ts"
-import { isWithinPerimeter } from "./Perimeter.ts"
-import { applyTriage } from "./Review.ts"
-import { type Story } from "./StoryPlan.ts"
-import type { StoryState } from "./StoriesModel.ts"
+import * as Exit from "effect/Exit"
+import { type FlowContextShape } from "./FlowContext.ts"
+import { type FlowError, MissingDependency, PerimeterViolation } from "./FlowError.ts"
+import { Info, type FlowEventsShape } from "./FlowEvents.ts"
+import { type PerimeterCheck, isWithinPerimeter } from "./Perimeter.ts"
+import { saveVersioned, type PlainFileStoreShape } from "./Persistence.ts"
+import { stage } from "./PlanExecution.ts"
+import { type ReviewResult, type GateTriageOptions, applyTriage } from "./Review.ts"
+import { withContract, type ContractProfile } from "./AutonomyContract.ts"
+import { type Story, type StoryPlan } from "./StoryPlan.ts"
+import { isOutageMessage } from "./TransientRetry.ts"
 import {
-  blockedOnSentinel,
-  blockedRebuttal,
+  StoryStateVersion,
+  StoryState,
+  perimeterRules,
+  gateRules,
+  watchForBlockedOn,
   issueLines,
   failed,
   type StorySeats,
-  type StoriesOptions
+  type StoriesOptions,
+  setupRecoveryPrompt,
+  blockedOnSentinel,
+  blockedRebuttal
 } from "./StoriesModel.ts"
+import { type LlmServiceShape } from "@llm4ts/core/LlmService"
+import { makeChat } from "./Chat.ts"
+import { type GitToolShape } from "./GitTool.ts"
+import { withTimedRole } from "./Timing.ts"
 
 export interface StoryTurnsDeps {
   readonly story: Story
@@ -189,3 +195,129 @@ export const makeStoryTurns = (deps: StoryTurnsDeps) => {
 
   return { coderTurn, guarded, repairPerimeter }
 }
+
+export interface WorktreeSetupDeps {
+  readonly story: Story
+  readonly options: Pick<StoriesOptions, "setup" | "setupAgent">
+  readonly worktree: string
+  readonly lane: FlowEventsShape
+  /** The story's coder, for the one turn a failed setup gets under `setupAgent`. */
+  readonly coder: LlmServiceShape
+  readonly system: string
+}
+
+/**
+ * Makes a story's worktree ready (the flow's `setup`). Under `setupAgent`, a
+ * setup that fails for a reason other than an outage gets one coder turn,
+ * then runs again as the check; still failing, the story fails.
+ */
+export const setUpWorktree = Effect.fnUntraced(function* (deps: WorktreeSetupDeps) {
+  const { story, options, worktree, lane, coder, system } = deps
+  if (options.setup !== undefined) {
+    const setup = options.setup(worktree, lane)
+    yield* stage(
+      lane,
+      `story ${story.id}: setup`,
+      options.setupAgent !== true
+        ? setup
+        : setup.pipe(
+            Effect.catch((error) =>
+              isOutageMessage(error.message)
+                ? Effect.fail(error)
+                : Effect.gen(function* () {
+                    yield* lane.publish(
+                      Info.make({
+                        message: `story ${story.id}: setup failed; the coder gets one turn to make the worktree ready`
+                      })
+                    )
+                    const chat = yield* makeChat(coder, {
+                      system,
+                      events: lane,
+                      agent: "coder"
+                    })
+                    yield* chat.ask(setupRecoveryPrompt(error.message))
+                    yield* setup.pipe(
+                      Effect.catch((again) =>
+                        Effect.fail(
+                          failed(
+                            story,
+                            "setup",
+                            `setup still fails after the coder's turn:\n${again.message}\n(first failure:\n${error.message})`
+                          )
+                        )
+                      )
+                    )
+                  })
+            )
+          )
+    )
+  }
+})
+
+export interface StorySeatsDeps {
+  readonly story: Story
+  readonly plan: StoryPlan
+  readonly state: StoryState
+  readonly options: Pick<StoriesOptions, "contextFor" | "system" | "contract">
+  readonly files: PlainFileStoreShape
+  /** Where the story's state is kept, to record the executor coding it. */
+  readonly statePath: string
+  /** The epic checkout, named in the perimeter rules. */
+  readonly epicCheckout: string
+}
+
+/**
+ * Seats a story in its worktree: the seats bound to it, the coder watched
+ * for a BLOCKED_ON claim, and the system text every turn of the story
+ * starts from (its perimeter, the gate rules, the flow's own text, under
+ * the coder's autonomy contract).
+ */
+export const seatStory = Effect.fnUntraced(function* (deps: StorySeatsDeps) {
+  const { story, plan, state, options, files, statePath, epicCheckout } = deps
+  const seats = yield* options.contextFor(state.worktree, {
+    label: story.id,
+    ...(state.executor === undefined ? {} : { prefer: state.executor })
+  })
+  const roster = seats.context.roster
+  const coderExecutor = roster === undefined ? undefined : yield* roster.executor
+  if (coderExecutor !== undefined && coderExecutor !== state.executor) {
+    yield* saveVersioned(
+      files,
+      statePath,
+      StoryStateVersion,
+      StoryState,
+      StoryState.make({ ...state, executor: coderExecutor })
+    )
+  }
+  const blocked = yield* Ref.make<string | undefined>(undefined)
+  const pushbacks = yield* Ref.make(0)
+  const storyContext: FlowContextShape = {
+    ...seats.context,
+    coder: watchForBlockedOn(seats.context.coder, blocked)
+  }
+  const git = storyContext.git
+  const watchedSeats: StorySeats = { ...seats, context: storyContext }
+  const extra = options.system === undefined ? undefined : yield* options.system(story)
+  const contractProfile: ContractProfile =
+    options.contract ??
+    (coderExecutor === undefined ? undefined : roster?.contractOf?.(coderExecutor)) ??
+    "full"
+  const system = withContract(
+    [perimeterRules(story, { plan, worktree: state.worktree, epicCheckout }), gateRules, extra]
+      .filter((part): part is string => part !== undefined && part.trim().length > 0)
+      .join("\n\n"),
+    contractProfile
+  )
+  return {
+    seats,
+    roster,
+    blocked,
+    pushbacks,
+    storyContext,
+    git,
+    watchedSeats,
+    extra,
+    contractProfile,
+    system
+  }
+})
