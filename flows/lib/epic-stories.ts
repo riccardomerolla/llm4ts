@@ -74,7 +74,8 @@ import {
   plannerInput,
   renderEpicList,
   roundDir,
-  roundProgress
+  roundProgress,
+  type EpicSummary
 } from "./epic-stories-epics.ts"
 import type { EpicArgs } from "./epic-stories-flags.ts"
 import {
@@ -97,7 +98,8 @@ import {
   reviewVotes,
   selectedPack,
   stallOptions,
-  testGateCommand
+  testGateCommand,
+  type EpicGateCommands
 } from "./epic-stories-gates.ts"
 import { judgeStory } from "./epic-stories-judge.ts"
 import { epicIdFor, generateStoryPlan, pruneUnknownAnchors } from "./epic-stories-plan.ts"
@@ -511,6 +513,651 @@ export const defaultEpic =
   "Add the retail customer's current account (Conto) with balance and movements, and wire " +
   "transfers (Bonifico) with beneficiary, review, SCA confirmation, and history."
 
+/**
+ * What a run was asked to do, settled before any seat is resolved: the epic
+ * (the text given, `--epic`, or the one not landed yet), the feedback when
+ * `--refine` gave some, and the action (ADR 0021): the plan's stories, the
+ * open refine round, a new round, or the landing. A refusal fails here.
+ */
+export const chooseRun = Effect.fnUntraced(function* (deps: {
+  readonly options: Pick<EpicStoriesOptions, "refineFeedback">
+  readonly flags: EpicArgs
+  readonly files: PlainFileStoreShape
+  /** The repository and the text on the command line. */
+  readonly given: { readonly workDir: string; readonly workspace: string; readonly prompt: string }
+  readonly epics: ReadonlyArray<EpicSummary>
+}) {
+  const { options, flags, files, given, epics } = deps
+  // With `--refine` the text is feedback on a finished epic, never an epic's text.
+  const text = flags.refine ? given.prompt.trim() : ""
+  const choice = yield* chooseEpic({
+    text: flags.refine ? "" : given.prompt,
+    epic: flags.epic,
+    epics,
+    briefs: yield* listBriefs(files, given.workDir, yield* epicDirs(given.workDir)),
+    defaultEpic
+  })
+  const refined = flags.refine ? yield* refineEpic(choice) : undefined
+  const feedback =
+    refined !== undefined && options.refineFeedback !== undefined
+      ? yield* options.refineFeedback(join(epicsDir(given.workDir), refined.dir), text, files)
+      : text
+  const existing = epicOnDisk(choice, epics)
+  const rounds = existing?.rounds ?? []
+  const action =
+    existing !== undefined
+      ? runAction({
+          planned: true,
+          stories: existing.stories,
+          merged: existing.merged,
+          landed: existing.landed,
+          rounds: roundProgress(rounds),
+          refine: flags.refine,
+          feedback,
+          land: flags.land !== undefined
+        })
+      : flags.land !== undefined
+        ? { _tag: "Land" as const }
+        : { _tag: "RunPlan" as const }
+  if (action._tag === "Refused") {
+    return yield* RefineRefused.make({
+      epicId: existing?.epicId ?? "",
+      reason: action.reason
+    })
+  }
+  if (action._tag === "Usage") {
+    return yield* ScriptUsage.make({ message: `${action.message}\n${epicUsage}` })
+  }
+  const input = {
+    ...given,
+    prompt:
+      choice._tag === "Existing"
+        ? choice.epic.epic
+        : choice._tag === "Brief"
+          ? choice.request
+          : choice.prompt
+  }
+  // A new epic's id (and state folder) is derived from its text; an existing
+  // one keeps its folder, whatever text is on the command line.
+  const epicId =
+    choice._tag === "Existing"
+      ? choice.epic.dir
+      : choice._tag === "Brief"
+        ? choice.dir
+        : epicIdFor(input.prompt)
+  return {
+    choice,
+    action,
+    feedback,
+    rounds,
+    existing,
+    input,
+    epicId,
+    stateDir: join(epicsDir(input.workDir), epicId)
+  }
+})
+
+/** What `chooseRun` settled. */
+type ChosenRun = Effect.Success<ReturnType<typeof chooseRun>>
+
+/**
+ * What the steps of one run share once its story plan is loaded: the flow's
+ * options, the run's settings, the seats, the epic and its plan. Built once
+ * in `runEpicStories`; each step below takes what it needs from it.
+ */
+interface EpicProgram {
+  readonly options: EpicStoriesOptions
+  readonly flags: EpicArgs
+  readonly settings: EpicSettings
+  readonly environment: Readonly<Record<string, string | undefined>>
+  readonly files: PlainFileStoreShape
+  /** The runner's context for the epic checkout. */
+  readonly context: Parameters<Parameters<typeof runNode>[1]>[0]
+  readonly events: FlowEventsShape
+  readonly action: ChosenRun["action"]
+  readonly feedback: string
+  readonly rounds: ChosenRun["rounds"]
+  readonly input: ChosenRun["input"]
+  readonly epicId: string
+  /** The epic's state folder. */
+  readonly stateDir: string
+  readonly pack: Effect.Success<ReturnType<typeof selectedPack>>
+  readonly localServer: ReturnType<typeof localCoderServer>
+  readonly reasoningMeter: Effect.Success<ReturnType<typeof makeEstimatedUsageMeter>>
+  /** The target's CONTRIBUTING.md, capped. */
+  readonly guidance: string
+  readonly appDir: string
+  readonly orientation: string | undefined
+  /** The epic's own story plan. */
+  readonly plan: StoryPlan
+  readonly epicBranch: string
+  /** What approved retros changed, when any applied to this run's unit. */
+  readonly applied: Effect.Success<ReturnType<typeof applyApprovedRetros>> | undefined
+  readonly contextBudget: number
+  readonly estimateOptions: EpicSettings["estimate"]
+}
+
+interface EpicUnit {
+  readonly plan: StoryPlan
+  readonly stateDir: string
+  readonly label: string
+}
+
+/**
+ * The unit the executor works on: the epic's plan, an open refine
+ * round, or a round planned now. Same branch, seats, gates and
+ * judge; its own plan and state folder. Nothing when a round was
+ * only planned, or could not be.
+ */
+const chooseUnit = Effect.fnUntraced(function* (run: EpicProgram) {
+  const {
+    action,
+    applied,
+    context,
+    epicBranch,
+    events,
+    feedback,
+    files,
+    flags,
+    guidance,
+    input,
+    orientation,
+    plan,
+    reasoningMeter,
+    rounds,
+    stateDir
+  } = run
+  if (action._tag === "RunRound") {
+    const open = rounds.find((round) => round.round === action.round)
+    if (open?.plan !== undefined) {
+      yield* events.publish(
+        Info.make({
+          message: `refine round ${open.round}: ${open.merged}/${open.plan.stories.length} stories merged; finishing it`
+        })
+      )
+      return {
+        plan: applied?.plan ?? open.plan,
+        stateDir: open.stateDir,
+        label: `Epic: ${plan.epicId} · round ${open.round}`
+      }
+    }
+  }
+  if (action._tag === "PlanRound") {
+    // The planner reads the code as the person tried it: the epic
+    // branch, with nothing uncommitted carried over onto it.
+    const stray = statusPaths(yield* context.git.status)
+    if (stray.length > 0) {
+      return yield* EpicCheckoutDirty.make({ checkout: input.workDir, paths: stray })
+    }
+    yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
+    const roundBrief = yield* files.read(join(stateDir, "brief.md"))
+    const planned = yield* stage(
+      events,
+      `refine round ${action.round} plan`,
+      planRound({
+        files,
+        reasoning: reasoningMeter.service,
+        events,
+        stateDir,
+        epicId: plan.epicId,
+        round: action.round,
+        feedback,
+        guidance,
+        plans: [plan, ...rounds.flatMap((round) => (round.plan === undefined ? [] : [round.plan]))],
+        ...(roundBrief === undefined ? {} : { brief: roundBrief }),
+        ...(orientation === undefined ? {} : { orientation }),
+        git: context.git
+      })
+    )
+    for (const left of planned.notPlanned) {
+      yield* events.publish(Info.make({ message: `not planned: ${left.item} — ${left.reason}` }))
+    }
+    if (planned.plan === undefined) {
+      yield* events.publish(
+        Info.make({
+          message: `refine round ${action.round}: no feedback item could be planned; answer the questions above and run --refine again`
+        })
+      )
+      return undefined
+    }
+    const dir = roundDir(stateDir, action.round)
+    yield* events.publish(
+      Info.make({
+        message: `refine round ${action.round}: ${planned.plan.stories.length} follow-up stories at ${join(dir, "plan.md")} (edit and rerun to re-plan)${planned.notPlanned.length === 0 ? "" : `; ${planned.notPlanned.length} item(s) not planned, listed in ${join(dir, "not-planned.md")}`}`
+      })
+    )
+    if (flags.planOnly) {
+      return undefined
+    }
+    return {
+      plan: planned.plan,
+      stateDir: dir,
+      label: `Epic: ${plan.epicId} · round ${action.round}`
+    }
+  }
+  return {
+    plan: action._tag === "RunPlan" && applied !== undefined ? applied.plan : plan,
+    stateDir,
+    label: `Epic: ${plan.epicId}`
+  }
+})
+
+// `--land`: the finished epic onto its target, then its artifacts compacted.
+const landFinishedEpic = Effect.fnUntraced(function* (
+  run: EpicProgram,
+  target: string,
+  commands: ReadonlyArray<ReadonlyArray<string>>
+) {
+  const {
+    appDir,
+    context,
+    events,
+    files,
+    flags,
+    guidance,
+    input,
+    options,
+    plan,
+    rounds,
+    settings,
+    stateDir
+  } = run
+  if (options.beforeLand !== undefined) {
+    yield* options.beforeLand(stateDir, files)
+  }
+  const landed = yield* landEpic(context, {
+    plan,
+    files,
+    stateDir,
+    target,
+    rounds: yield* landRounds(plan.epicId, target, rounds),
+    keepWorktrees: flags.keepWorktrees,
+    gates: inAppDir(appDir, gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)),
+    system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join("\n")
+  })
+  // The gates' memory goes with the landed epic: baselines are
+  // reproducible, logs keep only their failing lines (ADR 0027).
+  const gateArtifacts = yield* compactGateArtifacts(
+    files,
+    stateDir,
+    plan.stories.map((story) => story.id),
+    commands
+  )
+  if (gateArtifacts.baselines > 0 || gateArtifacts.logs > 0) {
+    yield* events.publish(
+      Info.make({
+        message: `epic ${plan.epicId}: removed ${gateArtifacts.baselines} gate baseline file(s), compacted ${gateArtifacts.logs} gate log(s) to their failing lines`
+      })
+    )
+  }
+  // The epic's earlier runs' transcripts go with it; this run's may still be read.
+  const earlier = (yield* readEpicRuns(files, stateDir))
+    .map((run) => run.runId)
+    .filter((runId) => runId !== context.trace?.runId)
+  const compacted = yield* compactTranscripts(input.workDir, earlier)
+  if (compacted.runs > 0) {
+    yield* events.publish(
+      Info.make({
+        message:
+          `epic ${plan.epicId}: compacted ${compacted.runs} run transcript(s) (shape kept, content removed)` +
+          (compacted.unreadable === 0 ? "" : `; ${compacted.unreadable} unreadable line(s) dropped`)
+      })
+    )
+  }
+  yield* events.publish(
+    Info.make({
+      message: `epic ${plan.epicId}: landed on ${landed.target}${landed.conflicts.length === 0 ? "" : ` (${landed.conflicts.length} conflicted file(s) resolved in ${landed.rounds} round(s))`}`
+    })
+  )
+})
+
+/**
+ * The executor for this run, ready to work on a unit (the epic's plan or a
+ * refine round): its seats, gates, judge and scheduling, from the run's
+ * settings and the flow's policy.
+ */
+const unitRunner = Effect.fnUntraced(function* (
+  run: EpicProgram,
+  gateSet: {
+    readonly commands: ReadonlyArray<ReadonlyArray<string>>
+    readonly resolvedGates: EpicGateCommands
+  }
+) {
+  const { commands, resolvedGates } = gateSet
+  const {
+    appDir,
+    context,
+    contextBudget,
+    environment,
+    epicBranch,
+    epicId,
+    estimateOptions,
+    events,
+    files,
+    flags,
+    guidance,
+    input,
+    localServer,
+    options,
+    orientation,
+    pack,
+    plan,
+    reasoningMeter,
+    settings,
+    stateDir
+  } = run
+  const deferring = settings.deferring
+  // With a roster, the default is every coder slot it has; the flag caps it.
+  const concurrency = flags.concurrency ?? context.roster?.slots("coder") ?? 3
+  if (context.roster === undefined && localServer !== undefined && concurrency > 1) {
+    yield* events.publish(
+      Info.make({
+        message:
+          `⚠ the coder is served by a local single-model server (${localServer}): it generates one ` +
+          `reply at a time, so ${concurrency} parallel coders queue behind each other and a queued ` +
+          'request is cut off after a few minutes ("terminated"). Prefer --concurrency 1, or give ' +
+          "the server parallel slots."
+      })
+    )
+  }
+
+  const contextFor = context.contextFor
+  if (contextFor === undefined) {
+    return yield* FlowAborted.make({
+      message: "this runner cannot rebind seats to a worktree (no contextFor)"
+    })
+  }
+  // The tool catalog paragraph (ADR 0048): the rule and this pack's
+  // presets, so a coder runs `llm4ts tool` instead of a script.
+  const toolsNote = toolBrief(pack?.tools ?? [], builtinSpecs(), environment)
+  const appDirNote =
+    appDir === "."
+      ? []
+      : [
+          `The application lives in ${appDir}/ — its package.json, sources and tests; the gates run there.`
+        ]
+  const gates = inAppDir(appDir, gatesIn(nodeProcessExecutor, events, commands, settings.gateRun))
+  const testGateOf = (from: ReadonlyArray<ReadonlyArray<string>>) => {
+    const testCommand = testGateCommand(from)
+    return testCommand === undefined
+      ? undefined
+      : inAppDir(appDir, gatesIn(nodeProcessExecutor, events, [testCommand], settings.gateRun))
+  }
+  const testGate = testGateOf(commands)
+  // A policy that deferred the test gate still gets it, to run once on its own terms.
+  const unitTestGate = testGateOf(resolvedGates.commands)
+  const unitContext = (work: {
+    readonly plan: StoryPlan
+    readonly stateDir: string
+  }): EpicUnitContext => ({
+    plan: work.plan,
+    stateDir: work.stateDir,
+    epicStateDir: stateDir,
+    workDir: input.workDir,
+    appDir,
+    files,
+    events,
+    testGate: unitTestGate
+  })
+  const setupCommand = worktreeSetupCommand(environment, pack)
+  const healthUrl = serverHealthUrl(localServer, environment)
+  // Each story's seats, rebound to its worktree and metered (ADR 0013).
+  const meteredSeats: StoriesOptions["contextFor"] = (workDir, contextOptions) =>
+    Effect.gen(function* () {
+      const rebound = yield* contextFor(workDir, contextOptions)
+      const coderMeter = yield* makeEstimatedUsageMeter(rebound.coder, estimateOptions)
+      const reviewMeter = yield* makeEstimatedUsageMeter(rebound.reasoning, estimateOptions)
+      const seats: StorySeats = {
+        context: {
+          ...rebound,
+          coder: coderMeter.service,
+          reasoning: reviewMeter.service
+        },
+        totals: combineTotals(coderMeter.totals, reviewMeter.totals)
+      }
+      return seats
+    })
+  // A task's `verified:` claims are checked against the tool calls its
+  // transcript shows (ADR 0027 decision 6); no transcript, no check.
+  const toolCalls: NonNullable<StoriesOptions["toolCalls"]> = (story, since) =>
+    context.trace === undefined
+      ? Effect.succeed(undefined)
+      : Effect.map(
+          loadTranscript(
+            nodeTranscriptFiles,
+            join(input.workDir, ".llm4ts", "transcripts", context.trace.runId),
+            { lane: story.id }
+          ),
+          (entries) =>
+            entries === undefined
+              ? undefined
+              : entries.flatMap((entry) =>
+                  entry._tag === "Tool" && entry.at >= since ? [entry.args] : []
+                )
+        )
+  const storySystem: NonNullable<StoriesOptions["system"]> = (story) =>
+    Effect.succeed(
+      [
+        "House rules of the target repository (CONTRIBUTING.md):",
+        guidance,
+        "",
+        `Imitate the exemplar feature before inventing anything. Story id: ${story.id}.`,
+        ...appDirNote,
+        ...(orientation === undefined ? [] : ["", orientation]),
+        ...(toolsNote === undefined ? [] : ["", toolsNote])
+      ].join("\n")
+    )
+  // The executor over one unit: the epic's plan or one refine round.
+  const runUnit = (work: {
+    readonly plan: StoryPlan
+    readonly stateDir: string
+    readonly label: string
+  }) =>
+    implementStoriesFlow(
+      { ...context, reasoning: reasoningMeter.service },
+      {
+        ...storiesOptions({
+          plan: work.plan,
+          files,
+          stateDir: work.stateDir,
+          board: makeLocalBoardSync(files, work.stateDir, work.label),
+          workspace: {
+            epicBranch,
+            worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
+            contextFor: meteredSeats,
+            ...(setupCommand === undefined
+              ? {}
+              : {
+                  setup: inAppDir(appDir, setupIn(nodeProcessExecutor, events, setupCommand)),
+                  setupAgent: settings.setupAgent
+                }),
+            appDir,
+            system: storySystem
+          },
+          checks: {
+            gates,
+            // Gates with a memory (ADR 0027): a story is charged only with
+            // the failing lines it added to the epic head it started from.
+            gateCommands: commands,
+            ...(testGate === undefined ? {} : { testGate })
+          },
+          // With a roster, the judge and the verifier are leased per story,
+          // away from the executor coding it (ADR 0019).
+          judgment: {
+            ...(options.storyJudge === undefined
+              ? {}
+              : {
+                  judge: options.storyJudge({
+                    plan: work.plan,
+                    budget: contextBudget,
+                    reasoning: reasoningMeter.service,
+                    events,
+                    files,
+                    houseRules: guidance
+                  })
+                }),
+            ...(options.rescue === true ? { rescue: true } : {})
+          },
+          tasks: {
+            toolCalls,
+            verifyBlocked: (story, need, workDir, seats) =>
+              verifyBlockedOn(
+                seats.context.roster?.forRole("verifier") ?? seats.context.reasoning,
+                events,
+                files,
+                work.plan
+              )(story, need, workDir)
+          },
+          scheduling: {
+            concurrency,
+            // A roster waits for its own executors (the story's next lease
+            // does); without one, poll the single coder's engine.
+            awaitRecovery:
+              context.roster === undefined
+                ? awaitServer(healthUrl === undefined ? undefined : httpProbe(healthUrl), events)
+                : () => Effect.void,
+            ...(context.control === undefined
+              ? {}
+              : { control: context.control, controlEpic: epicId })
+          }
+        }),
+        // What the flags and the environment set, then the flow's own
+        // policy for this unit over all of it (ADR 0042).
+        ...settings.executor,
+        ...(options.stories === undefined ? {} : options.stories(unitContext(work)))
+      }
+    ).pipe(Effect.provideService(StoryTuning, settings.tuning))
+  const summarize = (
+    work: { readonly stateDir: string; readonly label: string },
+    report: EpicReport
+  ) =>
+    events.publish(
+      Info.make({
+        message: `${work.label.replace("Epic: ", "epic ")}: ${report.count("done")} done, ${report.count("failed")} failed, ${report.count("waiting")} waiting — report at ${join(work.stateDir, "report.md")} (usage figures estimated)`
+      })
+    )
+  // A unit that left stories failed or waiting fails the run, once
+  // everything about it is written (ADR 0058).
+  const unfinished = (
+    work: { readonly stateDir: string },
+    report: EpicReport
+  ): Effect.Effect<void, EpicUnfinished> => {
+    const error = epicUnfinished(report, plan.epicId, work.stateDir)
+    return error === undefined ? Effect.void : Effect.fail(error)
+  }
+  return { deferring, runUnit, summarize, unfinished, unitContext }
+})
+
+/**
+ * Deferred findings (ADR 0031) become one refine round once the
+ * epic's own stories are all merged. A round's own deferrals are
+ * listed, never planned again, so the follow-up cannot loop.
+ */
+const runDeferredRound = Effect.fnUntraced(function* (
+  run: EpicProgram,
+  ran: {
+    readonly unit: EpicUnit
+    readonly report: EpicReport
+    readonly runner: Effect.Success<ReturnType<typeof unitRunner>>
+  }
+) {
+  const { unit, report } = ran
+  const { runUnit, summarize, unfinished, unitContext } = ran.runner
+  const {
+    context,
+    epicBranch,
+    epicId,
+    events,
+    files,
+    guidance,
+    input,
+    options,
+    orientation,
+    plan,
+    reasoningMeter,
+    rounds,
+    stateDir
+  } = run
+  const feedbackText = yield* deferredFeedback(files, unit.stateDir, unit.plan)
+  if (feedbackText === undefined) {
+    return yield* unfinished(unit, report)
+  }
+  const settledPlan = report.count("failed") === 0 && report.count("waiting") === 0
+  if (unit.stateDir !== stateDir || !settledPlan) {
+    yield* events.publish(
+      Info.make({
+        message: `${unit.label.replace("Epic: ", "epic ")}: findings deferred in ${join(unit.stateDir, "stories")}/*.deferred.md${
+          unit.stateDir === stateDir
+            ? "; they become a refine round once every story is merged"
+            : "; pass them to --refine if they still matter"
+        }`
+      })
+    )
+    return yield* unfinished(unit, report)
+  }
+  const stray = statusPaths(yield* context.git.status)
+  if (stray.length > 0) {
+    yield* events.publish(
+      Info.make({
+        message: `deferred findings not planned: the epic checkout has uncommitted changes (${stray.join(", ")}); commit or discard them, then pass ${join(stateDir, "stories")}/*.deferred.md to --refine`
+      })
+    )
+    return
+  }
+  yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
+  const followUp = rounds.length + 1
+  const roundBrief = yield* files.read(join(stateDir, "brief.md"))
+  const planned = yield* stage(
+    events,
+    `refine round ${followUp} plan (deferred findings)`,
+    planRound({
+      files,
+      reasoning: reasoningMeter.service,
+      events,
+      stateDir,
+      epicId: plan.epicId,
+      round: followUp,
+      feedback: feedbackText,
+      guidance,
+      plans: [unit.plan],
+      ...(roundBrief === undefined ? {} : { brief: roundBrief }),
+      ...(orientation === undefined ? {} : { orientation }),
+      git: context.git
+    })
+  )
+  for (const left of planned.notPlanned) {
+    yield* events.publish(Info.make({ message: `not planned: ${left.item} — ${left.reason}` }))
+  }
+  if (planned.plan === undefined) {
+    yield* events.publish(
+      Info.make({
+        message: `refine round ${followUp}: no deferred finding needed a story; nothing to run`
+      })
+    )
+    return
+  }
+  const roundUnit = {
+    plan: planned.plan,
+    stateDir: roundDir(stateDir, followUp),
+    label: `Epic: ${plan.epicId} · round ${followUp}`
+  }
+  yield* events.publish(
+    Info.make({
+      message: `refine round ${followUp}: ${planned.plan.stories.length} follow-up stories from deferred findings at ${join(roundUnit.stateDir, "plan.md")}`
+    })
+  )
+  const roundReport = yield* runUnit(roundUnit)
+  yield* summarize(roundUnit, roundReport)
+  if (options.afterUnit !== undefined) {
+    yield* options.afterUnit(unitContext(roundUnit), roundReport)
+  }
+  const roundHint = retroHint(roundReport, input.workDir, epicId)
+  if (roundHint !== undefined) {
+    yield* events.publish(Info.make({ message: roundHint }))
+  }
+  yield* unfinished(roundUnit, roundReport)
+})
+
 export const runEpicStories = (options: EpicStoriesOptions) =>
   Effect.gen(function* () {
     // The one place the process is read (its arguments, its environment):
@@ -529,62 +1176,15 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
       yield* Console.log(renderEpicList(epics))
       return
     }
-    // With `--refine` the text is feedback on a finished epic, never an epic's text.
-    let feedback = flags.refine ? given.prompt.trim() : ""
-    const choice = yield* chooseEpic({
-      text: flags.refine ? "" : given.prompt,
-      epic: flags.epic,
-      epics,
-      briefs: yield* listBriefs(files, given.workDir, yield* epicDirs(given.workDir)),
-      defaultEpic
+    // The epic, and what this run does with it (ADR 0021): refusals come
+    // before any seat is resolved.
+    const { action, feedback, rounds, input, epicId, stateDir } = yield* chooseRun({
+      options,
+      flags,
+      files,
+      given,
+      epics
     })
-    if (flags.refine) {
-      const refined = yield* refineEpic(choice)
-      if (options.refineFeedback !== undefined) {
-        feedback = yield* options.refineFeedback(
-          join(epicsDir(given.workDir), refined.dir),
-          feedback,
-          files
-        )
-      }
-    }
-    // What this run does (ADR 0021): the plan's stories, the open refine round,
-    // a new round, or the landing. Refusals come before any seat is resolved.
-    const existing = epicOnDisk(choice, epics)
-    const rounds = existing?.rounds ?? []
-    const action =
-      existing !== undefined
-        ? runAction({
-            planned: true,
-            stories: existing.stories,
-            merged: existing.merged,
-            landed: existing.landed,
-            rounds: roundProgress(rounds),
-            refine: flags.refine,
-            feedback,
-            land: flags.land !== undefined
-          })
-        : flags.land !== undefined
-          ? { _tag: "Land" as const }
-          : { _tag: "RunPlan" as const }
-    if (action._tag === "Refused") {
-      return yield* RefineRefused.make({
-        epicId: existing?.epicId ?? "",
-        reason: action.reason
-      })
-    }
-    if (action._tag === "Usage") {
-      return yield* ScriptUsage.make({ message: `${action.message}\n${epicUsage}` })
-    }
-    const input = {
-      ...given,
-      prompt:
-        choice._tag === "Existing"
-          ? choice.epic.epic
-          : choice._tag === "Brief"
-            ? choice.request
-            : choice.prompt
-    }
     if (options.preflight !== undefined) {
       yield* options.preflight(environment)
     }
@@ -602,15 +1202,6 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
       seated instanceof CliConnectorConfig ? seated.flags : {},
       environment
     )
-    // A new epic's id (and state folder) is derived from its text; an existing
-    // one keeps its folder, whatever text is on the command line.
-    const epicId =
-      choice._tag === "Existing"
-        ? choice.epic.dir
-        : choice._tag === "Brief"
-          ? choice.dir
-          : epicIdFor(input.prompt)
-    const stateDir = join(epicsDir(input.workDir), epicId)
     const planPath = join(stateDir, "plan.md")
     const estimateOptions = settings.estimate
     const contextBudget = settings.contextBudget
@@ -741,93 +1332,33 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               : yield* applyApprovedRetros(files, retroState, retroPlan, events, Date.now(), {
                   rulesRoot: input.workDir
                 })
-          /**
-           * The unit the executor works on: the epic's plan, an open refine
-           * round, or a round planned now. Same branch, seats, gates and
-           * judge; its own plan and state folder. Nothing when a round was
-           * only planned, or could not be.
-           */
-          const chooseUnit = Effect.gen(function* () {
-            if (action._tag === "RunRound") {
-              const open = rounds.find((round) => round.round === action.round)
-              if (open?.plan !== undefined) {
-                yield* events.publish(
-                  Info.make({
-                    message: `refine round ${open.round}: ${open.merged}/${open.plan.stories.length} stories merged; finishing it`
-                  })
-                )
-                return {
-                  plan: applied?.plan ?? open.plan,
-                  stateDir: open.stateDir,
-                  label: `Epic: ${plan.epicId} · round ${open.round}`
-                }
-              }
-            }
-            if (action._tag === "PlanRound") {
-              // The planner reads the code as the person tried it: the epic
-              // branch, with nothing uncommitted carried over onto it.
-              const stray = statusPaths(yield* context.git.status)
-              if (stray.length > 0) {
-                return yield* EpicCheckoutDirty.make({ checkout: input.workDir, paths: stray })
-              }
-              yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
-              const roundBrief = yield* files.read(join(stateDir, "brief.md"))
-              const planned = yield* stage(
-                events,
-                `refine round ${action.round} plan`,
-                planRound({
-                  files,
-                  reasoning: reasoningMeter.service,
-                  events,
-                  stateDir,
-                  epicId: plan.epicId,
-                  round: action.round,
-                  feedback,
-                  guidance,
-                  plans: [
-                    plan,
-                    ...rounds.flatMap((round) => (round.plan === undefined ? [] : [round.plan]))
-                  ],
-                  ...(roundBrief === undefined ? {} : { brief: roundBrief }),
-                  ...(orientation === undefined ? {} : { orientation }),
-                  git: context.git
-                })
-              )
-              for (const left of planned.notPlanned) {
-                yield* events.publish(
-                  Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
-                )
-              }
-              if (planned.plan === undefined) {
-                yield* events.publish(
-                  Info.make({
-                    message: `refine round ${action.round}: no feedback item could be planned; answer the questions above and run --refine again`
-                  })
-                )
-                return undefined
-              }
-              const dir = roundDir(stateDir, action.round)
-              yield* events.publish(
-                Info.make({
-                  message: `refine round ${action.round}: ${planned.plan.stories.length} follow-up stories at ${join(dir, "plan.md")} (edit and rerun to re-plan)${planned.notPlanned.length === 0 ? "" : `; ${planned.notPlanned.length} item(s) not planned, listed in ${join(dir, "not-planned.md")}`}`
-                })
-              )
-              if (flags.planOnly) {
-                return undefined
-              }
-              return {
-                plan: planned.plan,
-                stateDir: dir,
-                label: `Epic: ${plan.epicId} · round ${action.round}`
-              }
-            }
-            return {
-              plan: action._tag === "RunPlan" && applied !== undefined ? applied.plan : plan,
-              stateDir,
-              label: `Epic: ${plan.epicId}`
-            }
-          })
-          const unit = yield* chooseUnit
+          const run: EpicProgram = {
+            options,
+            flags,
+            settings,
+            environment,
+            files,
+            context,
+            events,
+            action,
+            feedback,
+            rounds,
+            input,
+            epicId,
+            stateDir,
+            pack,
+            localServer,
+            reasoningMeter,
+            guidance,
+            appDir,
+            orientation,
+            plan,
+            epicBranch,
+            applied,
+            contextBudget,
+            estimateOptions
+          }
+          const unit = yield* chooseUnit(run)
           if (unit === undefined) {
             return
           }
@@ -867,278 +1398,11 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               environment
             )
           }
-          // `--land`: the finished epic onto its target, then its artifacts compacted.
-          const landFinishedEpic = (target: string) =>
-            Effect.gen(function* () {
-              if (options.beforeLand !== undefined) {
-                yield* options.beforeLand(stateDir, files)
-              }
-              const landed = yield* landEpic(context, {
-                plan,
-                files,
-                stateDir,
-                target,
-                rounds: yield* landRounds(plan.epicId, target, rounds),
-                keepWorktrees: flags.keepWorktrees,
-                gates: inAppDir(
-                  appDir,
-                  gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
-                ),
-                system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join(
-                  "\n"
-                )
-              })
-              // The gates' memory goes with the landed epic: baselines are
-              // reproducible, logs keep only their failing lines (ADR 0027).
-              const gateArtifacts = yield* compactGateArtifacts(
-                files,
-                stateDir,
-                plan.stories.map((story) => story.id),
-                commands
-              )
-              if (gateArtifacts.baselines > 0 || gateArtifacts.logs > 0) {
-                yield* events.publish(
-                  Info.make({
-                    message: `epic ${plan.epicId}: removed ${gateArtifacts.baselines} gate baseline file(s), compacted ${gateArtifacts.logs} gate log(s) to their failing lines`
-                  })
-                )
-              }
-              // The epic's earlier runs' transcripts go with it; this run's may still be read.
-              const earlier = (yield* readEpicRuns(files, stateDir))
-                .map((run) => run.runId)
-                .filter((runId) => runId !== context.trace?.runId)
-              const compacted = yield* compactTranscripts(input.workDir, earlier)
-              if (compacted.runs > 0) {
-                yield* events.publish(
-                  Info.make({
-                    message:
-                      `epic ${plan.epicId}: compacted ${compacted.runs} run transcript(s) (shape kept, content removed)` +
-                      (compacted.unreadable === 0
-                        ? ""
-                        : `; ${compacted.unreadable} unreadable line(s) dropped`)
-                  })
-                )
-              }
-              yield* events.publish(
-                Info.make({
-                  message: `epic ${plan.epicId}: landed on ${landed.target}${landed.conflicts.length === 0 ? "" : ` (${landed.conflicts.length} conflicted file(s) resolved in ${landed.rounds} round(s))`}`
-                })
-              )
-            })
           if (flags.land !== undefined) {
-            return yield* landFinishedEpic(flags.land)
+            return yield* landFinishedEpic(run, flags.land, commands)
           }
-          const deferring = settings.deferring
-          // With a roster, the default is every coder slot it has; the flag caps it.
-          const concurrency = flags.concurrency ?? context.roster?.slots("coder") ?? 3
-          if (context.roster === undefined && localServer !== undefined && concurrency > 1) {
-            yield* events.publish(
-              Info.make({
-                message:
-                  `⚠ the coder is served by a local single-model server (${localServer}): it generates one ` +
-                  `reply at a time, so ${concurrency} parallel coders queue behind each other and a queued ` +
-                  'request is cut off after a few minutes ("terminated"). Prefer --concurrency 1, or give ' +
-                  "the server parallel slots."
-              })
-            )
-          }
-
-          const contextFor = context.contextFor
-          if (contextFor === undefined) {
-            return yield* FlowAborted.make({
-              message: "this runner cannot rebind seats to a worktree (no contextFor)"
-            })
-          }
-          // The tool catalog paragraph (ADR 0048): the rule and this pack's
-          // presets, so a coder runs `llm4ts tool` instead of a script.
-          const toolsNote = toolBrief(pack?.tools ?? [], builtinSpecs(), environment)
-          const appDirNote =
-            appDir === "."
-              ? []
-              : [
-                  `The application lives in ${appDir}/ — its package.json, sources and tests; the gates run there.`
-                ]
-          const gates = inAppDir(
-            appDir,
-            gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
-          )
-          const testGateOf = (from: ReadonlyArray<ReadonlyArray<string>>) => {
-            const testCommand = testGateCommand(from)
-            return testCommand === undefined
-              ? undefined
-              : inAppDir(
-                  appDir,
-                  gatesIn(nodeProcessExecutor, events, [testCommand], settings.gateRun)
-                )
-          }
-          const testGate = testGateOf(commands)
-          // A policy that deferred the test gate still gets it, to run once on its own terms.
-          const unitTestGate = testGateOf(resolvedGates.commands)
-          const unitContext = (work: {
-            readonly plan: StoryPlan
-            readonly stateDir: string
-          }): EpicUnitContext => ({
-            plan: work.plan,
-            stateDir: work.stateDir,
-            epicStateDir: stateDir,
-            workDir: input.workDir,
-            appDir,
-            files,
-            events,
-            testGate: unitTestGate
-          })
-          const setupCommand = worktreeSetupCommand(environment, pack)
-          const healthUrl = serverHealthUrl(localServer, environment)
-          // Each story's seats, rebound to its worktree and metered (ADR 0013).
-          const meteredSeats: StoriesOptions["contextFor"] = (workDir, contextOptions) =>
-            Effect.gen(function* () {
-              const rebound = yield* contextFor(workDir, contextOptions)
-              const coderMeter = yield* makeEstimatedUsageMeter(rebound.coder, estimateOptions)
-              const reviewMeter = yield* makeEstimatedUsageMeter(rebound.reasoning, estimateOptions)
-              const seats: StorySeats = {
-                context: {
-                  ...rebound,
-                  coder: coderMeter.service,
-                  reasoning: reviewMeter.service
-                },
-                totals: combineTotals(coderMeter.totals, reviewMeter.totals)
-              }
-              return seats
-            })
-          // A task's `verified:` claims are checked against the tool calls its
-          // transcript shows (ADR 0027 decision 6); no transcript, no check.
-          const toolCalls: NonNullable<StoriesOptions["toolCalls"]> = (story, since) =>
-            context.trace === undefined
-              ? Effect.succeed(undefined)
-              : Effect.map(
-                  loadTranscript(
-                    nodeTranscriptFiles,
-                    join(input.workDir, ".llm4ts", "transcripts", context.trace.runId),
-                    { lane: story.id }
-                  ),
-                  (entries) =>
-                    entries === undefined
-                      ? undefined
-                      : entries.flatMap((entry) =>
-                          entry._tag === "Tool" && entry.at >= since ? [entry.args] : []
-                        )
-                )
-          const storySystem: NonNullable<StoriesOptions["system"]> = (story) =>
-            Effect.succeed(
-              [
-                "House rules of the target repository (CONTRIBUTING.md):",
-                guidance,
-                "",
-                `Imitate the exemplar feature before inventing anything. Story id: ${story.id}.`,
-                ...appDirNote,
-                ...(orientation === undefined ? [] : ["", orientation]),
-                ...(toolsNote === undefined ? [] : ["", toolsNote])
-              ].join("\n")
-            )
-          // The executor over one unit: the epic's plan or one refine round.
-          const runUnit = (work: {
-            readonly plan: StoryPlan
-            readonly stateDir: string
-            readonly label: string
-          }) =>
-            implementStoriesFlow(
-              { ...context, reasoning: reasoningMeter.service },
-              {
-                ...storiesOptions({
-                  plan: work.plan,
-                  files,
-                  stateDir: work.stateDir,
-                  board: makeLocalBoardSync(files, work.stateDir, work.label),
-                  workspace: {
-                    epicBranch,
-                    worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
-                    contextFor: meteredSeats,
-                    ...(setupCommand === undefined
-                      ? {}
-                      : {
-                          setup: inAppDir(
-                            appDir,
-                            setupIn(nodeProcessExecutor, events, setupCommand)
-                          ),
-                          setupAgent: settings.setupAgent
-                        }),
-                    appDir,
-                    system: storySystem
-                  },
-                  checks: {
-                    gates,
-                    // Gates with a memory (ADR 0027): a story is charged only with
-                    // the failing lines it added to the epic head it started from.
-                    gateCommands: commands,
-                    ...(testGate === undefined ? {} : { testGate })
-                  },
-                  // With a roster, the judge and the verifier are leased per story,
-                  // away from the executor coding it (ADR 0019).
-                  judgment: {
-                    ...(options.storyJudge === undefined
-                      ? {}
-                      : {
-                          judge: options.storyJudge({
-                            plan: work.plan,
-                            budget: contextBudget,
-                            reasoning: reasoningMeter.service,
-                            events,
-                            files,
-                            houseRules: guidance
-                          })
-                        }),
-                    ...(options.rescue === true ? { rescue: true } : {})
-                  },
-                  tasks: {
-                    toolCalls,
-                    verifyBlocked: (story, need, workDir, seats) =>
-                      verifyBlockedOn(
-                        seats.context.roster?.forRole("verifier") ?? seats.context.reasoning,
-                        events,
-                        files,
-                        work.plan
-                      )(story, need, workDir)
-                  },
-                  scheduling: {
-                    concurrency,
-                    // A roster waits for its own executors (the story's next lease
-                    // does); without one, poll the single coder's engine.
-                    awaitRecovery:
-                      context.roster === undefined
-                        ? awaitServer(
-                            healthUrl === undefined ? undefined : httpProbe(healthUrl),
-                            events
-                          )
-                        : () => Effect.void,
-                    ...(context.control === undefined
-                      ? {}
-                      : { control: context.control, controlEpic: epicId })
-                  }
-                }),
-                // What the flags and the environment set, then the flow's own
-                // policy for this unit over all of it (ADR 0042).
-                ...settings.executor,
-                ...(options.stories === undefined ? {} : options.stories(unitContext(work)))
-              }
-            ).pipe(Effect.provideService(StoryTuning, settings.tuning))
-          const summarize = (
-            work: { readonly stateDir: string; readonly label: string },
-            report: EpicReport
-          ) =>
-            events.publish(
-              Info.make({
-                message: `${work.label.replace("Epic: ", "epic ")}: ${report.count("done")} done, ${report.count("failed")} failed, ${report.count("waiting")} waiting — report at ${join(work.stateDir, "report.md")} (usage figures estimated)`
-              })
-            )
-          // A unit that left stories failed or waiting fails the run, once
-          // everything about it is written (ADR 0058).
-          const unfinished = (
-            work: { readonly stateDir: string },
-            report: EpicReport
-          ): Effect.Effect<void, EpicUnfinished> => {
-            const error = epicUnfinished(report, plan.epicId, work.stateDir)
-            return error === undefined ? Effect.void : Effect.fail(error)
-          }
+          const runner = yield* unitRunner(run, { commands, resolvedGates })
+          const { deferring, runUnit, summarize, unfinished, unitContext } = runner
           const report = yield* runUnit(unit)
           yield* summarize(unit, report)
           if (options.afterUnit !== undefined) {
@@ -1151,94 +1415,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           if (!deferring) {
             return yield* unfinished(unit, report)
           }
-          /**
-           * Deferred findings (ADR 0031) become one refine round once the
-           * epic's own stories are all merged. A round's own deferrals are
-           * listed, never planned again, so the follow-up cannot loop.
-           */
-          const runDeferredRound = Effect.gen(function* () {
-            const feedbackText = yield* deferredFeedback(files, unit.stateDir, unit.plan)
-            if (feedbackText === undefined) {
-              return yield* unfinished(unit, report)
-            }
-            const settledPlan = report.count("failed") === 0 && report.count("waiting") === 0
-            if (unit.stateDir !== stateDir || !settledPlan) {
-              yield* events.publish(
-                Info.make({
-                  message: `${unit.label.replace("Epic: ", "epic ")}: findings deferred in ${join(unit.stateDir, "stories")}/*.deferred.md${
-                    unit.stateDir === stateDir
-                      ? "; they become a refine round once every story is merged"
-                      : "; pass them to --refine if they still matter"
-                  }`
-                })
-              )
-              return yield* unfinished(unit, report)
-            }
-            const stray = statusPaths(yield* context.git.status)
-            if (stray.length > 0) {
-              yield* events.publish(
-                Info.make({
-                  message: `deferred findings not planned: the epic checkout has uncommitted changes (${stray.join(", ")}); commit or discard them, then pass ${join(stateDir, "stories")}/*.deferred.md to --refine`
-                })
-              )
-              return
-            }
-            yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
-            const followUp = rounds.length + 1
-            const roundBrief = yield* files.read(join(stateDir, "brief.md"))
-            const planned = yield* stage(
-              events,
-              `refine round ${followUp} plan (deferred findings)`,
-              planRound({
-                files,
-                reasoning: reasoningMeter.service,
-                events,
-                stateDir,
-                epicId: plan.epicId,
-                round: followUp,
-                feedback: feedbackText,
-                guidance,
-                plans: [unit.plan],
-                ...(roundBrief === undefined ? {} : { brief: roundBrief }),
-                ...(orientation === undefined ? {} : { orientation }),
-                git: context.git
-              })
-            )
-            for (const left of planned.notPlanned) {
-              yield* events.publish(
-                Info.make({ message: `not planned: ${left.item} — ${left.reason}` })
-              )
-            }
-            if (planned.plan === undefined) {
-              yield* events.publish(
-                Info.make({
-                  message: `refine round ${followUp}: no deferred finding needed a story; nothing to run`
-                })
-              )
-              return
-            }
-            const roundUnit = {
-              plan: planned.plan,
-              stateDir: roundDir(stateDir, followUp),
-              label: `Epic: ${plan.epicId} · round ${followUp}`
-            }
-            yield* events.publish(
-              Info.make({
-                message: `refine round ${followUp}: ${planned.plan.stories.length} follow-up stories from deferred findings at ${join(roundUnit.stateDir, "plan.md")}`
-              })
-            )
-            const roundReport = yield* runUnit(roundUnit)
-            yield* summarize(roundUnit, roundReport)
-            if (options.afterUnit !== undefined) {
-              yield* options.afterUnit(unitContext(roundUnit), roundReport)
-            }
-            const roundHint = retroHint(roundReport, input.workDir, epicId)
-            if (roundHint !== undefined) {
-              yield* events.publish(Info.make({ message: roundHint }))
-            }
-            yield* unfinished(roundUnit, roundReport)
-          })
-          return yield* runDeferredRound
+          return yield* runDeferredRound(run, { unit, report, runner })
         })
     )
   })

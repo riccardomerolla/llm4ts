@@ -16,6 +16,7 @@ import { StoryState, StoryStateVersion } from "@llm4ts/flow/Stories"
 import { makeStoryPlanStore, Story, StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { epicProgressOf } from "../lib/epic-design.ts"
 import {
+  chooseRun,
   epicIdFor,
   epicOnDisk,
   epicUsage,
@@ -513,37 +514,56 @@ describe("refine rounds: the run", () => {
     })
   )
 
-  it("the program decides, plans on the epic branch, runs the unit and lands with the rounds", () => {
-    const source = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "epic-stories.ts"),
-      "utf8"
-    )
+  // The order of the program's steps (checkout before the round's planner, a
+  // dirty checkout refused first, the executor on the chosen unit) is run end
+  // to end in epic-stories.smoke.test.ts.
+  it("the README says how to refine a finished epic", () => {
     const readme = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "..", "README.md"),
       "utf8"
     )
     assert.include(readme, "### Refining a finished epic")
     assert.include(readme, "-- --refine")
-    const program = source.slice(source.indexOf("export const runEpicStories"))
-    assert.include(program, "runAction(")
-    assert.include(program, "epicOnDisk(choice, epics)")
-    assert.include(program, "refineEpic(")
-    assert.include(program, "rounds: yield* landRounds(")
-    // The planner reads the code as the person tried it.
-    const dirty = program.indexOf("EpicCheckoutDirty.make(")
-    assert.isAbove(dirty, 0)
-    assert.isBelow(dirty, program.indexOf("context.git.checkoutOrCreate(epicBranch)"))
-    const checkout = program.indexOf("context.git.checkoutOrCreate(epicBranch)")
-    assert.isAbove(checkout, 0)
-    assert.isAbove(program.indexOf("planRound("), checkout)
-    // The executor, its board, judge and verifier all work on the chosen unit.
-    assert.include(program, "plan: work.plan")
-    assert.include(program, "stateDir: work.stateDir")
-    assert.include(program, "makeLocalBoardSync(files, work.stateDir, work.label)")
-    assert.include(program, "yield* runUnit(unit)")
-    assert.notInclude(
-      program.slice(program.indexOf("implementStoriesFlow(")),
-      "              plan,\n"
-    )
   })
+
+  it.effect("what a run does is chosen before any seat: plan, land, round, or a refusal", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const root = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "llm4ts-choose-"))),
+          (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true }))
+        )
+        const choose = (argv: ReadonlyArray<string>, prompt: string) =>
+          Effect.gen(function* () {
+            const flags = yield* parseEpicArgs(argv)
+            return yield* chooseRun({
+              options: {},
+              flags,
+              files: nodePlainFileStore,
+              given: { workDir: root, workspace: root, prompt },
+              epics: yield* listEpics(nodePlainFileStore, root)
+            })
+          })
+        // No epic yet: the text names a new one, and its folder comes from the text.
+        const fresh = yield* choose([], "Add the notes")
+        assert.strictEqual(fresh.action._tag, "RunPlan")
+        assert.strictEqual(fresh.epicId, epicIdFor("Add the notes"))
+        assert.strictEqual(fresh.stateDir, join(epicsDir(root), fresh.epicId))
+        assert.strictEqual(fresh.input.prompt, "Add the notes")
+        // `--refine` is feedback on an epic that exists: with none, it is a usage error.
+        const noEpic = yield* Effect.flip(choose(["--refine"], "make it louder"))
+        assert.strictEqual(noEpic._tag, "ScriptUsage")
+        // A planned epic with nothing merged: a plain rerun runs its plan,
+        // found without its text; refining it is refused.
+        const epicState = join(epicsDir(root), "bank")
+        yield* makeStoryPlanStore(nodePlainFileStore).save(join(epicState, "plan.md"), epicPlan)
+        const rerun = yield* choose([], "")
+        assert.strictEqual(rerun.action._tag, "RunPlan")
+        assert.strictEqual(rerun.epicId, "bank")
+        assert.strictEqual(rerun.input.prompt, epicPlan.epic)
+        const early = yield* Effect.flip(choose(["--refine"], "make it louder"))
+        assert.strictEqual(early._tag, "RefineRefused")
+      })
+    )
+  )
 })
