@@ -2247,6 +2247,8 @@ export type StoriesPolicy = Partial<
 export interface EpicStoriesOptions {
   /** The flags to parse; default the process's own. */
   readonly argv?: ReadonlyArray<string>
+  /** The settings to read; default the process's own environment. */
+  readonly environment?: Readonly<Record<string, string | undefined>>
   /** The story judge; absent, stories merge on their gates alone (epic-mvp). */
   readonly storyJudge?: (context: StoryJudgeContext) => StoryJudge
   /** Narrows the run's resolved gates (ADR 0043); absent, every gate runs. */
@@ -2309,13 +2311,87 @@ export const epicRunnerOptions = Effect.fn("epic-stories.runnerOptions")(functio
   }
 })
 
+/**
+ * Everything a run takes from its flags and its environment, read once at
+ * the entry. Each value comes through the settings registry, which is the
+ * decoder; nothing below `runEpicStories`'s first lines reads the process.
+ */
+export interface EpicSettings {
+  readonly flags: EpicArgs
+  /**
+   * Handed on only to what resolves its own settings from it: the pack, the
+   * seats, the runner, a policy's preflight, and the readers that need the
+   * checkout or the pack beside it (the app directory, the worktree root,
+   * the setup and gate commands).
+   */
+  readonly environment: Readonly<Record<string, string | undefined>>
+  /** `--defer-findings` or `LLM4TS_DEFER_FINDINGS` (ADR 0031). */
+  readonly deferring: boolean
+  readonly estimate: ReturnType<typeof estimatedUsageOptionsFromEnv>
+  /** Characters of a diff the judge reads. */
+  readonly contextBudget: number
+  readonly gateRun: GateRunOptions
+  /** `LLM4TS_SETUP_AGENT`: a failed worktree setup gets one coder turn. */
+  readonly setupAgent: boolean
+  /** The executor options the flags and the environment set; a flow's policy goes over them. */
+  readonly executor: Pick<
+    StoriesOptions,
+    | "fix"
+    | "votes"
+    | "fixer"
+    | "stall"
+    | "contextChars"
+    | "reviewAt"
+    | "reviewRounds"
+    | "judgeRounds"
+    | "mergeRevisions"
+    | "taskConcurrency"
+    | "deferNonBlocking"
+    | "failFast"
+  >
+}
+
+export const epicSettingsOf = (
+  flags: EpicArgs,
+  environment: Readonly<Record<string, string | undefined>>
+): EpicSettings => {
+  const deferring = deferFindingsEnabled(flags.deferFindings, environment)
+  return {
+    flags,
+    environment,
+    deferring,
+    estimate: estimatedUsageOptionsFromEnv(environment),
+    contextBudget: budget(environment),
+    gateRun: gateRunOptions(environment),
+    setupAgent: setupAgentEnabled(environment),
+    executor: {
+      fix: fixPromptOptions(environment),
+      ...reviewVotes(environment),
+      ...reviewFixer(environment),
+      stall: stallOptions(environment),
+      ...storyContextChars(environment),
+      ...reviewOptions(flags.reviewAt, flags.reviewRounds, environment),
+      ...mergeRevisionsOption(flags.mergeRevisions, environment),
+      ...taskConcurrencyOption(flags.taskConcurrency, environment),
+      ...(deferring ? { deferNonBlocking: true } : {}),
+      failFast: flags.failFast
+    }
+  }
+}
+
 export const defaultEpic =
   "Add the retail customer's current account (Conto) with balance and movements, and wire " +
   "transfers (Bonifico) with beneficiary, review, SCA confirmation, and history."
 
 export const runEpicStories = (options: EpicStoriesOptions) =>
   Effect.gen(function* () {
+    // The one place the process is read (its arguments, its environment):
+    // everything below takes them from `settings`.
+    // eslint-disable-next-line no-restricted-syntax
+    const environment = options.environment ?? process.env
+    // eslint-disable-next-line no-restricted-syntax
     const flags = yield* parseEpicArgs(options.argv ?? process.argv.slice(2))
+    const settings = epicSettingsOf(flags, environment)
     // The epic is chosen before any seat is resolved: the text given, `--epic`,
     // or the one epic not landed yet (`chooseEpic`); `--list` only lists.
     const given = yield* resolveFlowInput("", flags.rest)
@@ -2382,21 +2458,21 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             : choice.prompt
     }
     if (options.preflight !== undefined) {
-      yield* options.preflight(process.env)
+      yield* options.preflight(environment)
     }
     // The pack whose `## Gates` the run uses; a wrong name fails here, not after planning.
     const pack = yield* selectedPack({
-      environment: process.env,
+      environment,
       launchDir: given.workspace,
       flowDir: import.meta.dirname
     })
     const { coder, reasoning } = yield* seatsFromEnvironment({ coder: pi, reasoner: claude })
     // The runner puts the model and flag settings on the seats; this asks what the coder ends up as.
-    const seated = withSeatSettings({ coder }, process.env).coder
+    const seated = withSeatSettings({ coder }, environment).coder
     const localServer = localCoderServer(
       seated.model,
       seated instanceof CliConnectorConfig ? seated.flags : {},
-      process.env
+      environment
     )
     // A new epic's id (and state folder) is derived from its text; an existing
     // one keeps its folder, whatever text is on the command line.
@@ -2408,10 +2484,10 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           : epicIdFor(input.prompt)
     const stateDir = join(epicsDir(input.workDir), epicId)
     const planPath = join(stateDir, "plan.md")
-    const estimateOptions = estimatedUsageOptionsFromEnv(process.env)
-    const contextBudget = budget(process.env)
+    const estimateOptions = settings.estimate
+    const contextBudget = settings.contextBudget
 
-    const runnerOptions = yield* epicRunnerOptions(options, process.env)
+    const runnerOptions = yield* epicRunnerOptions(options, environment)
     yield* runNode(
       {
         workDir: input.workDir,
@@ -2422,7 +2498,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
         reviewers: [asReadOnly(reasoning)],
         // The judge's agent, writable, for a story's rescue turn (ADR 0054).
         ...(options.rescue === true ? { rescuer: reasoning } : {}),
-        environment: storiesEnvironment(process.env),
+        environment: storiesEnvironment(environment),
         ...runnerOptions
       },
       (context) =>
@@ -2448,7 +2524,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             (text) => cap(text ?? "(no CONTRIBUTING.md in the target repository)", 24_000).text
           )
 
-          const appDir = yield* appDirFor(input.workDir, process.env)
+          const appDir = yield* appDirFor(input.workDir, environment)
           // Computed once per run from the epic checkout: what the planner and
           // every coder read before they look.
           const orientation = yield* orientationFor(
@@ -2456,7 +2532,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             files,
             input.workDir,
             appDir,
-            process.env
+            environment
           )
 
           // An approved epic brief in the epic's folder is what the planner reads.
@@ -2626,7 +2702,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             )
           }
           const resolvedGates = epicGateCommands({
-            environment: process.env,
+            environment,
             scripts: yield* appScripts(files, join(input.workDir, appDir)),
             pack
           })
@@ -2650,7 +2726,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               files,
               events,
               join(input.workDir, appDir),
-              process.env
+              environment
             )
           }
           if (flags.land !== undefined) {
@@ -2666,7 +2742,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               keepWorktrees: flags.keepWorktrees,
               gates: inAppDir(
                 appDir,
-                gatesIn(nodeProcessExecutor, events, commands, gateRunOptions(process.env))
+                gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
               ),
               system: ["House rules of the target repository (CONTRIBUTING.md):", guidance].join(
                 "\n"
@@ -2710,7 +2786,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             )
             return
           }
-          const deferring = deferFindingsEnabled(flags.deferFindings, process.env)
+          const deferring = settings.deferring
           // With a roster, the default is every coder slot it has; the flag caps it.
           const concurrency = flags.concurrency ?? context.roster?.slots("coder") ?? 3
           if (context.roster === undefined && localServer !== undefined && concurrency > 1) {
@@ -2733,7 +2809,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           }
           // The tool catalog paragraph (ADR 0048): the rule and this pack's
           // presets, so a coder runs `llm4ts tool` instead of a script.
-          const toolsNote = toolBrief(pack?.tools ?? [], builtinSpecs(), process.env)
+          const toolsNote = toolBrief(pack?.tools ?? [], builtinSpecs(), environment)
           const appDirNote =
             appDir === "."
               ? []
@@ -2742,7 +2818,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                 ]
           const gates = inAppDir(
             appDir,
-            gatesIn(nodeProcessExecutor, events, commands, gateRunOptions(process.env))
+            gatesIn(nodeProcessExecutor, events, commands, settings.gateRun)
           )
           const testGateOf = (from: ReadonlyArray<ReadonlyArray<string>>) => {
             const testCommand = testGateCommand(from)
@@ -2750,7 +2826,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
               ? undefined
               : inAppDir(
                   appDir,
-                  gatesIn(nodeProcessExecutor, events, [testCommand], gateRunOptions(process.env))
+                  gatesIn(nodeProcessExecutor, events, [testCommand], settings.gateRun)
                 )
           }
           const testGate = testGateOf(commands)
@@ -2769,8 +2845,8 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             events,
             testGate: unitTestGate
           })
-          const setupCommand = worktreeSetupCommand(process.env, pack)
-          const healthUrl = serverHealthUrl(localServer, process.env)
+          const setupCommand = worktreeSetupCommand(environment, pack)
+          const healthUrl = serverHealthUrl(localServer, environment)
           // The executor over one unit: the epic's plan or one refine round.
           const runUnit = (work: {
             readonly plan: StoryPlan
@@ -2784,7 +2860,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                 files,
                 stateDir: work.stateDir,
                 epicBranch,
-                worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, process.env),
+                worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
                 board: makeLocalBoardSync(files, work.stateDir, work.label),
                 contextFor: (workDir, contextOptions) =>
                   Effect.gen(function* () {
@@ -2811,7 +2887,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                   ? {}
                   : {
                       setup: inAppDir(appDir, setupIn(nodeProcessExecutor, events, setupCommand)),
-                      setupAgent: setupAgentEnabled(process.env)
+                      setupAgent: settings.setupAgent
                     }),
                 gates,
                 // Gates with a memory (ADR 0027): a story is charged only with
@@ -2819,10 +2895,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                 gateCommands: commands,
                 appDir,
                 ...(testGate === undefined ? {} : { testGate }),
-                fix: fixPromptOptions(process.env),
-                ...reviewVotes(process.env),
-                ...reviewFixer(process.env),
-                stall: stallOptions(process.env),
+                ...settings.executor,
                 // A task's `verified:` claims are checked against the tool calls
                 // its transcript shows (ADR 0027 decision 6); no transcript, no check.
                 toolCalls: (story, since) =>
@@ -2843,7 +2916,6 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                       ),
                 // With a roster, the judge and the verifier are leased per story,
                 // away from the executor coding it (ADR 0019).
-                ...storyContextChars(process.env),
                 ...(options.storyJudge === undefined
                   ? {}
                   : {
@@ -2884,12 +2956,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                       ...(toolsNote === undefined ? [] : ["", toolsNote])
                     ].join("\n")
                   ),
-                ...reviewOptions(flags.reviewAt, flags.reviewRounds, process.env),
-                ...mergeRevisionsOption(flags.mergeRevisions, process.env),
-                ...taskConcurrencyOption(flags.taskConcurrency, process.env),
                 concurrency,
-                ...(deferring ? { deferNonBlocking: true } : {}),
-                failFast: flags.failFast,
                 ...(context.control === undefined
                   ? {}
                   : { control: context.control, controlEpic: epicId }),

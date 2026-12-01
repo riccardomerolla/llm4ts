@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "@effect/vitest"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
@@ -89,6 +90,7 @@ import {
   serverHealthUrl,
   setupAgentEnabled,
   setupIn,
+  epicSettingsOf,
   judgedDimensionsOf,
   storyJudgeQuery,
   storyPlanInstructions,
@@ -834,6 +836,31 @@ describe("epic-stories flags and seats", () => {
       )
     })
   )
+
+  it("a run's settings are read once, from its flags and its environment", () => {
+    const flags = Effect.runSync(
+      parseEpicArgs(["--defer-findings", "--review-rounds", "5", "--fail-fast", "an epic"])
+    )
+    const settings = epicSettingsOf(flags, {
+      LLM4TS_REVIEW_VOTES: "3",
+      LLM4TS_SETUP_AGENT: "on",
+      LLM4TS_GATE_TIMEOUT: "60"
+    })
+    assert.isTrue(settings.deferring)
+    assert.isTrue(settings.setupAgent)
+    assert.strictEqual(Duration.toSeconds(settings.gateRun.timeout ?? Duration.zero), 60)
+    assert.strictEqual(settings.executor.votes, 3)
+    assert.strictEqual(settings.executor.reviewRounds, 5)
+    assert.strictEqual(settings.executor.reviewAt, "story")
+    assert.isTrue(settings.executor.deferNonBlocking)
+    assert.isTrue(settings.executor.failFast)
+    // Unset, nothing is invented: the executor's own defaults apply.
+    const plain = epicSettingsOf(Effect.runSync(parseEpicArgs(["an epic"])), {})
+    assert.isFalse(plain.deferring)
+    assert.isUndefined(plain.executor.votes)
+    assert.isUndefined(plain.executor.deferNonBlocking)
+    assert.isUndefined(plain.executor.reviewRounds)
+  })
 
   it("the planner is told when a story is a foundation one", () => {
     assert.include(storyPlanInstructions("e", "rules"), '`kind`: "foundation" only for a story')

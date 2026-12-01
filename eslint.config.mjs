@@ -142,5 +142,20 @@ export default [
       "no-console": "off"
     }
   },
+  {
+    // The epic-stories program reads the process once, at its entry: flags
+    // and settings reach everything else as values (`EpicSettings`).
+    files: ["flows/lib/epic-stories.ts", "flows/lib/epic/**/*.ts", "packages/flow/src/Stor*.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[object.name='process'][property.name=/^(env|argv)$/]",
+          message:
+            "read flags and settings from EpicSettings; only runEpicStories's first lines read the process"
+        }
+      ]
+    }
+  },
   prettierConfig
 ]
