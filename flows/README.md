@@ -319,6 +319,10 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   "Add the current account (Conto) and wire transfers (Bonifico)"
 ```
 
+- `llm4ts view epic-stories` prints the flow: what a story is held to in
+  each mode, the run's steps in order, and the one call that starts it
+  (ADR 0062). Saved under `.llm4ts/flows/`, that copy runs and is where a
+  fork begins.
 - Through the shell, the flow's own flags go after `--`, which ends the
   shell's flag parsing: `llm4ts run epic-stories --repo <path> -- --plan-only "…"`.
 - `--plan-only` writes (or re-validates) `.llm4ts/epics/<epic-id>/plan.md`

@@ -153,7 +153,11 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   merges it into the epic branch one at a time, re-gates the epic head, and
   writes the board and the `EpicReport` (usage figures estimated). Seats come
   from the `contextFor` option; the `BLOCKED_ON:` sentinel ends a story as a
-  typed `MissingDependency`.
+  typed `MissingDependency`. `Stories` is the facade and one story's
+  sequence; its steps are internal modules (ADR 0062): the review, judge and
+  rescue, the scheduler, a worktree's gates, the merge. A failed story's
+  `StoryOutcome.failure` (and `StoryFailed.kind`) says what stopped it:
+  `setup`, `red-phase`, `gates`, `judge`, `rescue` or `merge`.
 - `@llm4ts/flow/PrSummary`: structured pull-request titles and bodies.
 - `@llm4ts/flow/Judgment` (ADR 0017): what a flow does with a judgment.
   `JudgmentMode` is `observe | advise | act`, defaulting to observe whenever
