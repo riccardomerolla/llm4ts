@@ -12,6 +12,7 @@ import {
   readyStories,
   renderStoryPlan,
   storyHash,
+  testsExcuseOf,
   storyPlanViolations,
   topologicalWaves,
   validateStoryPlan
@@ -198,6 +199,19 @@ describe("testsChange (ADR 0027)", () => {
     assert.notStrictEqual(
       storyHash(Story.make({ ...plain, testsDeferred: "runs only on an ACE server" })),
       storyHash(plain)
+    )
+  })
+
+  it("kind is absent by default, enters the hash only when set, and excuses tests", () => {
+    const plain = story("scaffold", ["pom.xml"])
+    assert.isUndefined(plain.kind)
+    assert.isUndefined(testsExcuseOf(plain))
+    const foundation = Story.make({ ...plain, kind: "foundation" })
+    assert.notStrictEqual(storyHash(foundation), storyHash(plain))
+    assert.include(testsExcuseOf(foundation) ?? "", "foundation story")
+    assert.strictEqual(
+      testsExcuseOf(Story.make({ ...foundation, testsDeferred: "runs only on an ACE server" })),
+      "runs only on an ACE server"
     )
   })
 })

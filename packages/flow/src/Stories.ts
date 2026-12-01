@@ -79,6 +79,7 @@ import {
   applyTriage,
   isBlocking,
   loadRepoReviewRules,
+  foundationLenses,
   minimalReviewers,
   reviewAndFixLoop,
   nonBlockingIssues,
@@ -569,6 +570,28 @@ export const redTestsNote = (frozen: ReadonlyArray<string>): ReadonlyArray<strin
         bullets(frozen),
         "Plan the tasks that make them pass by writing production code. Do not plan a task that",
         "writes, changes, skips or deletes these tests; a task may add further tests of its own."
+      ]
+
+/**
+ * What opens the judge's subject on a re-check (ADR 0061): its earlier
+ * findings, and the rule that only they and what the fix broke may be marked
+ * down. Nothing on a first verdict.
+ */
+export const judgeRecheckLead = (prior: ReadonlyArray<ReviewIssue>): ReadonlyArray<string> =>
+  prior.length === 0
+    ? []
+    : [
+        "Re-check (not part of the diff): you judged this story before and found:",
+        ...prior.map(
+          (finding) =>
+            `- [${finding.severity}] ${finding.title}${
+              finding.description.length > 0 ? `: ${finding.description}` : ""
+            }`
+        ),
+        "The diff below includes the fix for them. Score every dimension again, and mark one",
+        "down only for an earlier finding that is still present or a problem the fix itself",
+        "introduced. Anything else in the diff you already accepted: do not raise it now.",
+        ""
       ]
 
 /** The coder plans its own tasks from the story — the orchestrator split the epic, not the story. */
@@ -1768,6 +1791,11 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       yield* git.commitAll(`${story.id}: put paths outside the perimeter back`)
     })
 
+    // A foundation story (ADR 0061) scaffolds and configures: one lens reads
+    // it, and only a blocking finding sends it back for another round.
+    const foundation = story.kind === "foundation"
+    const lenient = deferring || foundation
+
     /** A revision task on the story's own plan, run by the task loop like any other. */
     const appendRevision = (subject: string, lead: string, verdict: ReviewResult) =>
       Effect.gen(function* () {
@@ -2041,9 +2069,15 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       ...(options.votes === undefined ? {} : { votes: options.votes }),
       ...(options.fixer === undefined ? {} : { fixer: options.fixer }),
       ...(options.stall === undefined ? {} : { stall: options.stall }),
-      ...(options.reviewers === undefined || reviewAtStory ? {} : { reviewers: options.reviewers }),
+      ...(reviewAtStory
+        ? {}
+        : foundation
+          ? { reviewers: foundationLenses(options.reviewers ?? minimalReviewers) }
+          : options.reviewers === undefined
+            ? {}
+            : { reviewers: options.reviewers }),
       ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
-      ...(deferring ? { settle: "blocking" as const } : {})
+      ...(lenient ? { settle: "blocking" as const } : {})
     })
     if (mergeFailure !== undefined) {
       // The tasks run again: what the story review remembered no longer holds.
@@ -2113,7 +2147,9 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
      */
     const judgeOnce = (
       judge: NonNullable<StoriesOptions["judge"]>,
-      round: number
+      round: number,
+      /** Its own standing findings when this run re-checks a fix (ADR 0061). */
+      prior: ReadonlyArray<ReviewIssue> = []
     ): Effect.Effect<{ readonly verdict: ReviewResult; readonly empty: boolean }, FlowError> =>
       Effect.gen(function* () {
         const diff = yield* git.diffVsBase(epicBranch)
@@ -2125,15 +2161,19 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         // What the coder claimed and could not show travels with the subject
         // (ADR 0027 decision 6): the judge weighs the code knowing the
         // story's own account of its testing is not evidence.
-        const subject =
-          evidenceNotes.length === 0
-            ? judgedCode
+        const subject = [
+          // A re-check is held to what it found before (ADR 0061): the judge
+          // closes its own findings instead of scoring the story afresh.
+          ...judgeRecheckLead(prior),
+          ...(evidenceNotes.length === 0
+            ? []
             : [
                 "Evidence notes from the run (not part of the diff):",
                 ...evidenceNotes.map((note) => `- ${note}`),
-                "",
-                judgedCode
-              ].join("\n")
+                ""
+              ]),
+          judgedCode
+        ].join("\n")
         // The verdict is kept beside a fingerprint of what was judged: a
         // rerun that finds the same diff gets the same answer without a
         // model call, and the last verdict is on disk to read. Only the
@@ -2277,7 +2317,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
           return "gates green after a rescue"
         }
         const { verdict } = yield* judgeOnce(options.judge, round)
-        if (!verdict.isClean && !(deferring && !verdict.issues.some(isBlocking))) {
+        if (!verdict.isClean && !(lenient && !verdict.issues.some(isBlocking))) {
           return yield* failed(
             story,
             `${why}; judge not cleared after a rescue:\n${issueLines(verdict)}`
@@ -2301,8 +2341,9 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       Effect.gen(function* () {
         const statePath = reviewStatePath(options.stateDir, story.id)
         const repoRules = yield* loadRepoReviewRules(files, context.workDir)
+        const roster = options.reviewers ?? minimalReviewers
         const lenses = [
-          ...(options.reviewers ?? minimalReviewers),
+          ...(foundation ? foundationLenses(roster) : roster),
           ...(repoRules === undefined ? [] : [repoRules])
         ]
         const judge = options.judge
@@ -2346,7 +2387,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
           lint: gates,
           triage,
           maxRounds: reviewRounds,
-          ...(deferring ? { settle: "blocking" as const } : {}),
+          ...(lenient ? { settle: "blocking" as const } : {}),
           ...(options.fix === undefined ? {} : { fix: options.fix }),
           cache: { files, dir: reviewCacheDir(story) },
           fixWith: (prompt) =>
@@ -2387,10 +2428,10 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
                 : [
                     {
                       name: "judge",
-                      review: () =>
+                      review: (_diff, prior) =>
                         Effect.gen(function* () {
                           const round = yield* Ref.updateAndGet(judgeRuns, (n) => n + 1)
-                          const { verdict } = yield* judgeOnce(judge, round)
+                          const { verdict } = yield* judgeOnce(judge, round, prior)
                           yield* Ref.set(latest, verdict)
                           return verdict
                         })
@@ -2420,7 +2461,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         // lens is a gate's (target gates, oracle, perimeter, frozen tests).
         const gateOpen = reviewed.filter((issue) => issue.lens === undefined)
         const judgeOpen = reviewed.filter(
-          (issue) => issue.lens === "judge" && (!deferring || isBlocking(issue))
+          (issue) => issue.lens === "judge" && (!lenient || isBlocking(issue))
         )
         const roundsRan = `${rounds} story review round${rounds === 1 ? "" : "s"}`
         const rescued =
@@ -2448,7 +2489,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
           )
         }
         const judgeLeft = left.filter(
-          (issue) => issue.lens === "judge" && (!deferring || isBlocking(issue))
+          (issue) => issue.lens === "judge" && (!lenient || isBlocking(issue))
         )
         if (judgeLeft.length > 0) {
           return yield* failed(
@@ -2462,13 +2503,34 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         for (const issue of waiting) {
           deferred.push(deferredLine("story review", issue))
         }
-        const carried = deferring ? [] : left.filter((issue) => issue.lens !== "judge")
-        if (carried.length > 0) {
+        // A foundation story's non-blocking findings are carried whoever raised them.
+        const carried = deferring
+          ? []
+          : left.filter((issue) => foundation || issue.lens !== "judge")
+        // Rounds that ran out still owe a fix (ADR 0061): what the lenses left
+        // open becomes one last revision task, run and gated by the task loop
+        // like a retro's, and is not reviewed again. Info findings and a
+        // foundation story's leftovers are only logged.
+        const owed = foundation ? [] : carried.filter((issue) => issue.severity !== "Info")
+        const logged = carried.filter((issue) => !owed.includes(issue))
+        if (logged.length > 0) {
           yield* appendFindings(
             story,
-            "carried: review rounds ran out",
-            ReviewResult.make({ issues: carried })
+            foundation ? "carried: foundation story" : "carried: review rounds ran out",
+            ReviewResult.make({ issues: logged })
           )
+        }
+        if (owed.length > 0) {
+          const open = ReviewResult.make({ issues: owed })
+          yield* appendRevision(
+            "close the review's open findings",
+            `The review of the story "${story.title}" ran out of rounds with these findings open.`,
+            open
+          )
+          yield* guarded(implementTasks, implementTasks)
+          yield* catchUp(story, git)
+          yield* repairPerimeter
+          yield* appendFindings(story, "closed by a last revision, not reviewed again", open)
         }
         return (
           rescued ??
@@ -2491,7 +2553,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         const { verdict, empty } = yield* judgeOnce(judge, round)
         // Deferring, a verdict with nothing blocking clears: what it found
         // waits for the follow-up round instead of another revision.
-        if (verdict.isClean || (deferring && !verdict.issues.some(isBlocking))) {
+        if (verdict.isClean || (lenient && !verdict.issues.some(isBlocking))) {
           const waiting = nonBlockingIssues(verdict)
           for (const issue of waiting) {
             deferred.push(deferredLine(`judge round ${round}`, issue))

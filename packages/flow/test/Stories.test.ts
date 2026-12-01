@@ -24,7 +24,7 @@ import { Committed, type GitToolShape } from "@llm4ts/flow/GitTool"
 import type { GitHubToolShape } from "@llm4ts/flow/GitHubTool"
 import { makeMemoryPlainFileStore, saveVersioned } from "@llm4ts/flow/Persistence"
 import { Plan, Task } from "@llm4ts/flow/Plan"
-import { ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
+import { correctnessReviewer, ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
 import { Reviewer } from "@llm4ts/flow/Reviewer"
 import { ReviewMemory, diffChunks, remember } from "@llm4ts/flow/Recheck"
 import {
@@ -2958,8 +2958,91 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
         const findings = yield* options.files.read(
           "/repo/.llm4ts/epics/single/stories/a.findings.md"
         )
-        assert.include(findings ?? "", "carried")
+        assert.include(findings ?? "", "closed by a last revision, not reviewed again")
         assert.include(findings ?? "", "still slow")
+        const tasks = yield* options.files.read("/repo/.llm4ts/epics/single/stories/a.plan.md")
+        assert.include(tasks ?? "", "Revision 1: close the review's open findings")
+        assert.include(tasks ?? "", "still slow")
+      })
+  )
+
+  it.effect(
+    "out of rounds with only Info findings, they are carried and no revision is added",
+    () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const nit = { issues: [{ severity: "Info", title: "a nit" }], summary: "" }
+        const { context, options } = yield* storyRun(lensSeat({ a: [nit] }, prompts, true), {
+          reviewRounds: 2
+        })
+        const report = yield* implementStoriesFlow(context, options)
+        assert.strictEqual(report.stories[0]?.status, "done")
+        const findings = yield* options.files.read(
+          "/repo/.llm4ts/epics/single/stories/a.findings.md"
+        )
+        assert.include(findings ?? "", "carried: review rounds ran out")
+        const tasks = yield* options.files.read("/repo/.llm4ts/epics/single/stories/a.plan.md")
+        assert.notInclude(tasks ?? "", "Revision")
+      })
+  )
+
+  it.effect("the judge re-checks its own findings instead of judging afresh (ADR 0061)", () =>
+    Effect.gen(function* () {
+      const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+      const subjects: Array<string> = []
+      const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+        judge: (_item, text) =>
+          Effect.sync(() => {
+            subjects.push(text)
+            return subjects.length === 1 ? red("missing test") : clean
+          })
+      })
+      const report = yield* implementStoriesFlow(context, options)
+      assert.strictEqual(report.stories[0]?.status, "done")
+      assert.strictEqual(subjects.length, 2)
+      assert.notInclude(subjects[0] ?? "", "Re-check")
+      assert.include(subjects[1] ?? "", "Re-check (not part of the diff)")
+      assert.include(subjects[1] ?? "", "missing test")
+    })
+  )
+
+  it.effect(
+    "a foundation story is read by the correctness lens alone and settles on non-blocking findings",
+    () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const harness = yield* makeHarness()
+        const base = yield* makeContext(harness)
+        const unused = {
+          issues: [{ severity: "Warning", title: "config key unused" }],
+          summary: ""
+        }
+        const seat = lensSeat({ correct: [unused] }, prompts, true)
+        const context: FlowContextShape = { ...base, reviewers: [seat] }
+        const plan = StoryPlan.make({
+          epicId: "single",
+          epic: "One story.",
+          stories: [Story.make({ ...story("a"), kind: "foundation" })]
+        })
+        const options = yield* makeOptions(harness, plan, context, {
+          reviewers: [
+            lensOf("a"),
+            Reviewer.make({ name: correctnessReviewer.name, systemPrompt: "LENS:correct" })
+          ],
+          reviewAt: "story",
+          reviewRounds: 3
+        })
+        const report = yield* implementStoriesFlow(context, options)
+        assert.strictEqual(report.stories[0]?.status, "done")
+        const seen = yield* Ref.get(prompts)
+        assert.strictEqual(seen.length, 1)
+        assert.include(seen[0] ?? "", "LENS:correct")
+        const findings = yield* options.files.read(
+          "/repo/.llm4ts/epics/single/stories/a.findings.md"
+        )
+        assert.include(findings ?? "", "carried: foundation story")
+        const tasks = yield* options.files.read("/repo/.llm4ts/epics/single/stories/a.plan.md")
+        assert.notInclude(tasks ?? "", "Revision")
       })
   )
 

@@ -93,7 +93,7 @@ import {
   type StoriesOptions,
   type StorySeats
 } from "@llm4ts/flow/Stories"
-import { validateStoryPlan } from "@llm4ts/flow/StoryPlan"
+import { testsExcuseOf, validateStoryPlan } from "@llm4ts/flow/StoryPlan"
 import {
   asReadOnly,
   nodePlainFileStore,
@@ -1070,7 +1070,8 @@ export const storyJsonSchema = {
     acceptance: { type: "array", items: { type: "string" } },
     provides: { type: "array", items: { type: "string" } },
     testsChange: { type: "boolean" },
-    testsDeferred: { type: "string" }
+    testsDeferred: { type: "string" },
+    kind: { type: "string", enum: ["foundation"] }
   },
   required: [
     "id",
@@ -1127,6 +1128,12 @@ export const storyPlanInstructions = (
     "  cannot host in a test (IBM ACE message flows and ESQL, a mainframe transaction): one",
     "  sentence naming that runtime. The judge then does not ask it for tests. Never set it because",
     "  tests are hard to write; every other story leaves it out and owns its test files.",
+    '- `kind`: "foundation" only for a story that scaffolds the project and holds NO business',
+    "  logic: build and package files, configuration (YAML, JSON, XML, properties), CI, folder",
+    "  layout, empty wiring. Its acceptance criteria are what a build shows (the project installs,",
+    "  compiles, starts; a file exists with a setting). It is not written test-first and is",
+    "  reviewed lightly, so never set it on a story with behaviour of its own; every other story",
+    "  leaves it out.",
     "- `owned` sets are pairwise DISJOINT: no path prefix appears under two stories.",
     "- Shared surfaces (the kit, the theme, house rules) are never edited by a feature story. A new",
     "  shared component is its own story, and every story using it depends on it.",
@@ -1506,7 +1513,7 @@ export const judgedDimensionsOf = (story: Story, bar: JudgeBar = {}): ReadonlyAr
   storyDimensions
     .map((dimension) => dimension.name)
     .filter(
-      (name) => name !== "tests" || (story.testsDeferred === undefined && bar.deferTests !== true)
+      (name) => name !== "tests" || (testsExcuseOf(story) === undefined && bar.deferTests !== true)
     )
 
 const maxScoreOf = (name: string): number =>
@@ -1537,6 +1544,18 @@ export const testsDeferredLines = (reason: string | undefined): ReadonlyArray<st
     : [
         `Tests deferred by the plan: ${reason}`,
         "No test file is expected; do not mark any dimension down for its absence."
+      ]
+
+/** What a judge is told about a foundation story (ADR 0061); nothing for any other. */
+export const foundationLines = (kind: Story["kind"]): ReadonlyArray<string> =>
+  kind !== "foundation"
+    ? []
+    : [
+        "This is a foundation story: it scaffolds and configures the project and holds no business",
+        "logic. Score `provides` on whether what it promised exists and is wired so a build would",
+        "pick it up. Hold configuration and build files (YAML, JSON, XML, properties, lockfiles) to",
+        "being correct and consistent with each other, not to the house rules written for source",
+        "code, and do not ask for abstractions, messages or structure a later story will add."
       ]
 
 /** What a judge is told under `--defer-tests` (ADR 0045): score tests, hold nothing else to them. */
@@ -1581,8 +1600,9 @@ export const storyJudgeQuery = (
     `Provides: ${story.provides.join(", ") || "(none)"}`,
     `Owned paths: ${story.owned.join(", ")}`,
     `Shared read-only: ${story.sharedReadOnly.join(", ") || "(none)"}`,
-    ...testsDeferredLines(story.testsDeferred),
-    ...(story.testsDeferred === undefined && bar.deferTests === true ? deferTestsLines : []),
+    ...testsDeferredLines(testsExcuseOf(story)),
+    ...foundationLines(story.kind),
+    ...(testsExcuseOf(story) === undefined && bar.deferTests === true ? deferTestsLines : []),
     ...(dependencies.length === 0
       ? []
       : [

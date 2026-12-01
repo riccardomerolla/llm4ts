@@ -89,6 +89,7 @@ import {
   serverHealthUrl,
   setupAgentEnabled,
   setupIn,
+  judgedDimensionsOf,
   storyJudgeQuery,
   storyPlanInstructions,
   verifyBlockedOn,
@@ -802,6 +803,41 @@ describe("epic-stories flags and seats", () => {
       )
     })
   )
+
+  it.effect("a foundation story is not held to tests, and the judge is told what it is", () =>
+    Effect.gen(function* () {
+      const story = Story.make({
+        id: "scaffold",
+        title: "Project scaffold",
+        description: "The build, the configuration and the folder layout.",
+        owned: ["pom.xml", "src/main/resources"],
+        kind: "foundation"
+      })
+      assert.notInclude(judgedDimensionsOf(story), "tests")
+      const query = storyJudgeQuery(story)
+      assert.include(query, "This is a foundation story")
+      assert.include(query, "No test file is expected")
+      const { kind: _, ...rest } = story
+      assert.notInclude(storyJudgeQuery(Story.make(rest)), "foundation")
+      const untested = structured({
+        scores: [
+          { name: "provides", score: 2, reasoning: "" },
+          { name: "scope", score: 2, reasoning: "" },
+          { name: "house-style", score: 1, reasoning: "yaml not in house style" },
+          { name: "tests", score: 0, reasoning: "no tests" }
+        ]
+      })
+      const verdict = yield* judgeStory(untested, story, "diff", 1000)
+      assert.deepStrictEqual(
+        verdict.issues.map((issue) => [issue.severity, issue.title]),
+        [["Warning", "judge[scaffold]: house-style scored 1"]]
+      )
+    })
+  )
+
+  it("the planner is told when a story is a foundation one", () => {
+    assert.include(storyPlanInstructions("e", "rules"), '`kind`: "foundation" only for a story')
+  })
 })
 
 describe("--defer-tests judge bar (ADR 0045)", () => {

@@ -66,8 +66,26 @@ export class Story extends Schema.Class<Story>("Story")({
    * a mainframe). Set, the story judge's `tests` score is recorded but never
    * a finding. Absent outside such stories.
    */
-  testsDeferred: Schema.optionalKey(Schema.String)
+  testsDeferred: Schema.optionalKey(Schema.String),
+  /**
+   * `foundation` (ADR 0061): the story scaffolds the project (build files,
+   * configuration, CI, folder layout, empty wiring) and holds no business
+   * logic. It is not written test-first, the judge does not hold it to
+   * `tests`, one lens reviews it, and only a blocking finding sends it back.
+   * Absent for every other story.
+   */
+  kind: Schema.optionalKey(Schema.Literal("foundation"))
 }) {}
+
+const foundationExcuse =
+  "a foundation story: project scaffolding and configuration, with no business logic to test"
+
+/**
+ * Why a story ships no deterministic tests of its own, when it does not: the
+ * plan deferred them to a live runtime, or the story is a foundation one.
+ */
+export const testsExcuseOf = (story: Story): string | undefined =>
+  story.testsDeferred ?? (story.kind === "foundation" ? foundationExcuse : undefined)
 
 export class StoryPlan extends Schema.Class<StoryPlan>("StoryPlan")({
   epicId: Schema.String,
@@ -396,7 +414,8 @@ export const storyHash = (story: Story): string =>
       ...(story.acceptance.length === 0 ? {} : { acceptance: [...story.acceptance] }),
       ...(story.later === undefined || story.later.length === 0 ? {} : { later: [...story.later] }),
       ...(story.testsChange ? { testsChange: true } : {}),
-      ...(story.testsDeferred === undefined ? {} : { testsDeferred: story.testsDeferred })
+      ...(story.testsDeferred === undefined ? {} : { testsDeferred: story.testsDeferred }),
+      ...(story.kind === undefined ? {} : { kind: story.kind })
     })
   )
 

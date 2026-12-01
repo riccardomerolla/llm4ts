@@ -195,6 +195,14 @@ export const minimalReviewers: ReadonlyArray<Reviewer> = Object.freeze([
   testReviewer
 ])
 
+/**
+ * The lenses that read a foundation story (ADR 0061): of the configured
+ * ones, only correctness. Scaffolding and configuration have no behaviour
+ * for the adversarial and test lenses, and no prose for the readability one.
+ */
+export const foundationLenses = (lenses: ReadonlyArray<Reviewer>): ReadonlyArray<Reviewer> =>
+  lenses.filter((lens) => lens.name === correctnessReviewer.name)
+
 export const allReviewers: ReadonlyArray<Reviewer> = Object.freeze([
   adversarialReviewer,
   correctnessReviewer,

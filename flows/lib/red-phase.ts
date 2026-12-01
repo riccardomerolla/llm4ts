@@ -17,7 +17,7 @@ import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { lintCommand, reviewWith } from "@llm4ts/flow/Review"
 import { Reviewer } from "@llm4ts/flow/Reviewer"
 import type { RedPhase, StorySeats } from "@llm4ts/flow/Stories"
-import type { Story } from "@llm4ts/flow/StoryPlan"
+import { testsExcuseOf, type Story } from "@llm4ts/flow/StoryPlan"
 import {
   commandFor,
   criterionTags,
@@ -279,7 +279,7 @@ export const redPhaseOf =
  * not to rewrite existing tests.
  */
 export const needsRedPhase = (story: Story): boolean =>
-  story.acceptance.length > 0 && story.testsDeferred === undefined && !story.testsChange
+  story.acceptance.length > 0 && testsExcuseOf(story) === undefined && !story.testsChange
 
 /**
  * epic-stories' test-first policy (ADR 0053): the red phase for every story

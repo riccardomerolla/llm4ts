@@ -37,9 +37,10 @@ import {
   type JudgmentPolicy
 } from "@llm4ts/flow/Judgment"
 import { ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
-import { dependenciesOf, type Story, type StoryPlan } from "@llm4ts/flow/StoryPlan"
+import { dependenciesOf, testsExcuseOf, type Story, type StoryPlan } from "@llm4ts/flow/StoryPlan"
 import {
   storyDimensions,
+  foundationLines,
   testsDeferredLines,
   type StoryJudge,
   type StoryJudgeContext
@@ -56,11 +57,13 @@ export class StoryBrief extends Schema.Class<StoryBrief>("StoryBrief")({
   dependencies: Schema.Array(
     Schema.Struct({ id: Schema.String, provides: Schema.Array(Schema.String) })
   ),
-  testsDeferred: Schema.optionalKey(Schema.String)
+  testsDeferred: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.Literal("foundation"))
 }) {}
 
-export const storyBriefOf = (story: Story, plan?: StoryPlan): StoryBrief =>
-  StoryBrief.make({
+export const storyBriefOf = (story: Story, plan?: StoryPlan): StoryBrief => {
+  const excuse = testsExcuseOf(story)
+  return StoryBrief.make({
     id: story.id,
     title: story.title,
     description: story.description,
@@ -75,8 +78,10 @@ export const storyBriefOf = (story: Story, plan?: StoryPlan): StoryBrief =>
             const dependency = plan.story(id)
             return dependency === undefined ? [] : [{ id, provides: dependency.provides }]
           }),
-    ...(story.testsDeferred === undefined ? {} : { testsDeferred: story.testsDeferred })
+    ...(excuse === undefined ? {} : { testsDeferred: excuse }),
+    ...(story.kind === undefined ? {} : { kind: story.kind })
   })
+}
 
 // ---- Facts ------------------------------------------------------------------
 
@@ -126,6 +131,7 @@ export const stateOf = (brief: StoryBrief, diff: string, rules: string): string 
     `Owned paths: ${brief.owned.join(", ")}`,
     `Shared read-only: ${brief.sharedReadOnly.join(", ") || "(none)"}`,
     ...testsDeferredLines(brief.testsDeferred),
+    ...foundationLines(brief.kind),
     ...(brief.dependencies.length === 0
       ? []
       : [

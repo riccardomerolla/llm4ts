@@ -180,6 +180,7 @@ describe("epic-stories red phase (ADR 0053)", () => {
       for (const story of [
         Story.make({ ...conto, testsDeferred: "runs only on an ACE server" }),
         Story.make({ ...conto, testsChange: true }),
+        Story.make({ ...conto, kind: "foundation" }),
         Story.make({ ...conto, acceptance: [] })
       ]) {
         assert.isFalse(needsRedPhase(story))

@@ -355,12 +355,22 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   fresh coder chat on the story's worktree, gets all their findings. From
   the second round only the reviewers that had findings re-check them, or a
   lens whose kind of file the fix newly touched. A judge that scores
-  `provides` at 0 gets a revision task instead of a fix turn. Out of rounds,
-  a judge still not cleared fails the story; lens findings still open are
-  logged as `carried` in `<id>.findings.md` and the story merges. The
+  `provides` at 0 gets a revision task instead of a fix turn. A judge that
+  reruns is shown its own earlier findings and re-checks them, like a lens
+  (ADR 0061). Out of rounds, a judge still not cleared fails the story; lens
+  findings still open become one last `Revision n` task that the task loop
+  runs on the story's gates, and the story merges without another review
+  (Info findings are only logged as `carried` in `<id>.findings.md`). The
   reviewers' memory is in `stories/<id>.review-state.json`, so a restart
   resumes at the next round. `--review-at task` goes back to a review on
   every task.
+- A story the plan marks `"kind": "foundation"` (ADR 0061) scaffolds the
+  project and holds no business logic: build files, configuration, CI,
+  folder layout. It has no red phase, the judge does not hold it to `tests`
+  and does not hold its configuration files to the house rules for source
+  code, only the correctness lens reads it, and only a Critical finding
+  sends it back for another round. Its gates are the same as any story's.
+  The planner sets the field; add or remove it in `plan.md` to correct it.
 - `--review-rounds <n>` (or `--judge-rounds`, or `LLM4TS_JUDGE_ROUNDS`; the
   flag wins; default 3) bounds the story review. With `--review-at task` it
   keeps its old meaning: judge attempts per story (default 2), each but the

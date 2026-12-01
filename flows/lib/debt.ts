@@ -9,6 +9,7 @@ import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { countNotPlanned } from "@llm4ts/flow/RefineRound"
 import { settingValue } from "@llm4ts/flow/Settings"
 import { lastStoryVerdict, type EpicReport } from "@llm4ts/flow/Stories"
+import { testsExcuseOf } from "@llm4ts/flow/StoryPlan"
 import { evidenceSourceFromEnvironment, type EvidenceSource } from "@llm4ts/flow/TestEvidence"
 import { ScriptUsage } from "@llm4ts/runner"
 import {
@@ -59,7 +60,7 @@ export const testsDebtAfterUnit = (
       const merged = report.stories.some(
         (outcome) => outcome.id === story.id && outcome.status === "done"
       )
-      if (!merged || story.testsDeferred !== undefined || paid.has(story.id)) {
+      if (!merged || testsExcuseOf(story) !== undefined || paid.has(story.id)) {
         continue
       }
       const verdict = yield* lastStoryVerdict(unit.files, unit.stateDir, story.id)
