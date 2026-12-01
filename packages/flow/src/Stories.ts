@@ -4,52 +4,28 @@
 // merges back only after its judge and perimeter checks pass, and the
 // target's gates run on the epic branch after every merge. Scheduling,
 // gating, resume and failure policy live here; seats come from `contextFor`.
-import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
-import * as Semaphore from "effect/Semaphore"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
 import { makeChat } from "./Chat.ts"
 import { implementPlanFlow } from "./Flow.ts"
-import { storyGateLogDir, mergeGateLogDir } from "./Gates.ts"
-import {
-  GateBaseline,
-  baselineKey,
-  ensureBaseline as ensureStoredBaseline,
-  failingLinesOf,
-  writeBaseline
-} from "./GateTriage.ts"
+import { storyGateLogDir } from "./Gates.ts"
 import type { FlowContextShape } from "./FlowContext.ts"
 import {
   describeFlowError,
   rosterExhaustedPrefix,
-  EpicCheckoutDirty,
   MissingDependency,
   PerimeterViolation,
   type FlowError
 } from "./FlowError.ts"
-import {
-  Began,
-  EvidenceChecked,
-  Info,
-  Timed,
-  withLane,
-  type FlowEventsShape
-} from "./FlowEvents.ts"
-import { timeEffect, withTimedRole } from "./Timing.ts"
-import { statusPaths, type GitToolShape } from "./GitTool.ts"
-import {
-  checkPerimeter,
-  enforcePerimeter,
-  isWithinPerimeter,
-  perimeterGate,
-  taskOwnsGate,
-  type PerimeterCheck
-} from "./Perimeter.ts"
-import { loadVersioned, attemptsPath, makePlanStore, saveVersioned } from "./Persistence.ts"
+import { EvidenceChecked, Info } from "./FlowEvents.ts"
+import { withTimedRole } from "./Timing.ts"
+import { type GitToolShape } from "./GitTool.ts"
+import { enforcePerimeter, isWithinPerimeter, perimeterGate, taskOwnsGate } from "./Perimeter.ts"
+import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Plan, Task } from "./Plan.ts"
 import { stage } from "./PlanExecution.ts"
 import {
@@ -61,13 +37,15 @@ import {
 } from "./Review.ts"
 import { asideTaskRunner } from "./StoryTasks.ts"
 import { scheduleStories } from "./StoryScheduler.ts"
+import { makeStoryWorkspace } from "./StoryWorkspace.ts"
+import { makeStoryIntegration } from "./StoryIntegration.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import { checkOracle, defaultOracleRules, parseUnifiedDiff } from "./OracleGuard.ts"
 import { withContract, type ContractProfile } from "./AutonomyContract.ts"
 import { fabricatedStatusIssues, unverifiedClaims } from "./Evidence.ts"
 import type { Trailer } from "./CarriedNotes.ts"
-import { storyHash, topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
+import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
 import { isOutageMessage } from "./TransientRetry.ts"
 import { attr } from "./Spans.ts"
 import {
@@ -93,7 +71,6 @@ import {
   watchForBlockedOn,
   deferredPath,
   reviewStatePath,
-  judgeVerdictPath,
   deferredLine,
   setupRecoveryPrompt,
   join,
@@ -171,115 +148,24 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
   // Parallel tasks are opt-in (ADR 0034 amendment): one coder per story unless asked.
   const taskConcurrency = Math.max(1, options.taskConcurrency ?? 1)
   const reviewRounds = Math.max(1, options.reviewRounds ?? 3)
-  const statePath = (story: Story): string => join(options.stateDir, `stories/${story.id}.json`)
-  const planPath = (story: Story): string => join(options.stateDir, `stories/${story.id}.plan.md`)
-  /** The judge's last verdict beside a fingerprint of what it judged. */
-  const judgePath = (story: Story): string => judgeVerdictPath(options.stateDir, story.id)
-  /** One file per review lens, beside a fingerprint of the task and diff. */
-  const reviewCacheDir = (story: Story): string =>
-    join(options.stateDir, `stories/${story.id}.review`)
-  /** What reviewers and the judge found, round by round, for people to read. */
-  const findingsPath = (story: Story): string =>
-    join(options.stateDir, `stories/${story.id}.findings.md`)
-  /** What the coder's tasks learned, carried into the next task of the same story. */
-  const notesPath = (story: Story): string => join(options.stateDir, `stories/${story.id}.notes.md`)
-  // Gates with a memory (ADR 0027): baselines are keyed by the commit a
-  // change started from, the app dir and the commands; without commands
-  // nothing is recorded and every red line blocks, as before.
-  const appDir = options.appDir ?? "."
-  const gateCommands = options.gateCommands
-  const rootsOf = (workDir: string): ReadonlyArray<string> => [join(workDir, appDir), workDir]
-  const keyFor = (commit: string): string =>
-    baselineKey({ baseCommit: commit, appDir, commands: gateCommands ?? [] })
-  const baselineOf = (
-    commit: string,
-    result: ReviewResult,
-    workDir: string
-  ): Effect.Effect<GateBaseline> =>
-    Effect.map(Clock.currentTimeMillis, (recordedAt) =>
-      GateBaseline.make({
-        baseCommit: commit,
-        appDir,
-        commands: (gateCommands ?? []).map((command) => command.join(" ")),
-        failingLines: failingLinesOf(result, rootsOf(workDir)),
-        ...(result.passed === undefined ? {} : { passedCount: result.passed }),
-        recordedAt
-      })
-    )
-  /** The baseline for `commit`, recording one from `run` when none is stored. */
-  const ensureBaseline = (
-    commit: string,
-    run: Effect.Effect<ReviewResult, FlowError>,
-    workDir: string
-  ): Effect.Effect<GateBaseline | undefined, FlowError> =>
-    gateCommands === undefined
-      ? Effect.succeed(undefined)
-      : ensureStoredBaseline({
-          files,
-          stateDir: options.stateDir,
-          commit,
-          appDir,
-          commands: gateCommands,
-          run,
-          roots: rootsOf(workDir),
-          now: Clock.currentTimeMillis
-        })
+  const workspace = makeStoryWorkspace({ context, options, files, events })
+  const {
+    statePath,
+    planPath,
+    judgePath,
+    reviewCacheDir,
+    notesPath,
+    gateCommands,
+    rootsOf,
+    ensureBaseline,
+    appendFindings,
+    emptyTree,
+    revisionTitle,
+    epicCheckoutClean,
+    laneOf
+  } = workspace
   /** What each story inherited, for its outcome. */
   const inheritedByStory = new Map<string, ReadonlyArray<string>>()
-  const findingLines = (result: ReviewResult): ReadonlyArray<string> =>
-    result.issues.map((issue) => {
-      const where =
-        issue.file === undefined
-          ? ""
-          : ` (${issue.file}${issue.line === undefined ? "" : `:${issue.line}`})`
-      const detail = issue.description.trim().length === 0 ? "" : `: ${issue.description.trim()}`
-      return `- [${issue.severity}] ${issue.title}${where}${detail}`
-    })
-  const appendFindings = (
-    story: Story,
-    heading: string,
-    result: ReviewResult
-  ): Effect.Effect<void, FlowError> =>
-    files.append(
-      findingsPath(story),
-      [
-        `## ${heading}`,
-        ...(result.issues.length === 0 ? ["- no issues"] : findingLines(result)),
-        ""
-      ].join("\n") + "\n"
-    )
-  /** Git's empty tree: a diff against it is a path's whole current content. */
-  const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-  const revisionTitle = /^Revision \d+: /u
-
-  /**
-   * The epic checkout must hold nothing uncommitted: every merge and epic
-   * gate runs there, and git refuses a merge that would overwrite a stray
-   * file. A dirty checkout means a coder escaped its worktree.
-   */
-  const epicCheckoutClean = (story?: Story): Effect.Effect<void, FlowError> =>
-    Effect.gen(function* () {
-      const paths = statusPaths(yield* context.git.status)
-      if (paths.length > 0) {
-        return yield* EpicCheckoutDirty.make({
-          checkout: context.workDir,
-          paths,
-          ...(story === undefined ? {} : { story: story.id })
-        })
-      }
-    })
-
-  /** A story's own events say so (a lane), so concurrent stories stay apart on screen. */
-  const lanes = new Map<string, FlowEventsShape>()
-  const laneOf = (story: Story): FlowEventsShape => {
-    const known = lanes.get(story.id)
-    if (known !== undefined) {
-      return known
-    }
-    const lane = withLane(events, { lane: story.id })
-    lanes.set(story.id, lane)
-    return lane
-  }
 
   yield* epicCheckoutClean()
   yield* stage(events, "epic branch", context.git.checkoutOrCreate(epicBranch))
@@ -306,191 +192,14 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     })
   )
 
-  const mergeLock = yield* Semaphore.make(1)
-
-  /**
-   * Merge the story branch into the epic branch and re-gate the epic head,
-   * one story at a time. Red gates undo the merge and are returned (the
-   * failures the merge added); `undefined` means merged.
-   */
-  const integrate = (
-    story: Story,
-    branch: string
-  ): Effect.Effect<ReviewResult | undefined, FlowError> =>
-    Effect.flatMap(Clock.currentTimeMillis, (requested) =>
-      Effect.andThen(
-        laneOf(story).publish(Began.make({ kind: "wait", label: "merge lock" })),
-        mergeLock.withPermit(
-          Effect.gen(function* () {
-            const lane = laneOf(story)
-            // Merges are one at a time: how long this story queued for its turn.
-            const turn = yield* Clock.currentTimeMillis
-            yield* lane.publish(
-              Timed.make({ kind: "wait", label: "merge lock", ms: turn - requested })
-            )
-            yield* epicCheckoutClean(story)
-            const checkpoint = yield* context.git.checkpoint
-            yield* timeEffect(
-              lane,
-              context.git.merge(branch, `${plan.epicId}: merge story ${story.id}`),
-              (ms, failed) =>
-                Timed.make({ kind: "merge", label: "merge", ms, ...(failed ? { failed } : {}) }),
-              () => Began.make({ kind: "merge", label: "merge" })
-            )
-            // The whole output is kept: the reason below names only the
-            // failing lines, which is not enough to tell why.
-            const gate = yield* options.gates(context.workDir, lane, {
-              files,
-              dir: mergeGateLogDir(options.stateDir, story.id)
-            })
-            // Charged only with what the merge added: the head before it had
-            // a baseline (run start or the previous merge). A new line green
-            // on one rerun of the test gate is flaky, as in the worktree.
-            const before = yield* ensureBaseline(
-              checkpoint,
-              Effect.succeed(ReviewResult.make({ issues: [] })),
-              context.workDir
-            )
-            const blocking = yield* applyTriage(
-              gate,
-              {
-                baseline: Effect.succeed(before),
-                roots: rootsOf(context.workDir),
-                ...(options.testGate === undefined
-                  ? {}
-                  : { rerunTest: options.testGate(context.workDir, lane) })
-              },
-              lane,
-              yield* Ref.make<ReadonlySet<string>>(new Set())
-            )
-            if (!blocking.isClean) {
-              // Never leave a red epic head for the next story to inherit.
-              yield* context.git.rollback(checkpoint)
-              return blocking
-            }
-            if (gateCommands !== undefined) {
-              const mergedHead = yield* context.git.checkpoint
-              yield* writeBaseline(
-                files,
-                options.stateDir,
-                keyFor(mergedHead),
-                yield* baselineOf(mergedHead, gate, context.workDir)
-              )
-            }
-            yield* laneOf(story).publish(
-              Info.make({ message: `story ${story.id}: merged into ${epicBranch}` })
-            )
-            return undefined
-          })
-        )
-      )
-    )
-
-  /** The worktree and branch for a story, honouring the hash-guarded resume rules. */
-  const prepareWorktree = Effect.fn("@llm4ts/flow/Stories.prepareWorktree")(function* (
-    story: Story
-  ): Effect.fn.Return<{ readonly state: StoryState; readonly alreadyMerged: boolean }, FlowError> {
-    const hash = storyHash(story)
-    const branch = `story/${plan.epicId}/${story.id}`
-    const worktree = join(options.worktreeRoot, story.id)
-    const path = statePath(story)
-    let stored = yield* loadVersioned(files, path, StoryStateVersion, StoryState)
-    if (stored !== undefined && stored.hash !== hash) {
-      yield* laneOf(story).publish(
-        Info.make({
-          message: `story ${story.id}: plan entry changed since its branch was created; starting over`
-        })
-      )
-      // The old worktree may already be gone (an operator cleaned up); that is
-      // not a failure of this run, so removal errors are reported and dropped.
-      yield* context.git
-        .removeWorktree(stored.worktree, true)
-        .pipe(
-          Effect.catch((error) =>
-            laneOf(story).publish(
-              Info.make({ message: `story ${story.id}: ${describeFlowError(error)}` })
-            )
-          )
-        )
-      if (yield* context.git.branchExists(stored.branch)) {
-        yield* context.git.deleteBranch(stored.branch)
-      }
-      // The task checkpoint belongs to the old branch: left in place, the
-      // fresh branch would inherit "every task complete" and skip the coder.
-      // The notes its tasks carried describe the old definition: gone too.
-      yield* files.remove(planPath(story))
-      yield* files.remove(attemptsPath(planPath(story)))
-      yield* files.remove(notesPath(story))
-      yield* files.remove(redTestsPath(options.stateDir, story.id))
-      stored = undefined
-    }
-    if (stored !== undefined && stored.status === "merged") {
-      return { state: stored, alreadyMerged: true }
-    }
-    if (stored === undefined) {
-      yield* context.git.addWorktreeNewBranch(worktree, branch, epicBranch)
-      const state = StoryState.make({ id: story.id, hash, branch, worktree, status: "started" })
-      yield* saveVersioned(files, path, StoryStateVersion, StoryState, state)
-      return { state, alreadyMerged: false }
-    }
-    // Resume: the branch exists; the worktree may not (a worktree has a
-    // `.git` FILE at its root, which is how its presence is checked). A
-    // worktree left under an older root moves to the current one, work and
-    // all, so every story of the epic runs under the same root.
-    let state = stored
-    if (stored.worktree !== worktree) {
-      if ((yield* files.read(join(stored.worktree, ".git"))) !== undefined) {
-        yield* context.git.moveWorktree(stored.worktree, worktree)
-        yield* laneOf(story).publish(
-          Info.make({ message: `story ${story.id}: moved its worktree to ${worktree}` })
-        )
-      }
-      state = StoryState.make({ ...stored, worktree })
-      yield* saveVersioned(files, path, StoryStateVersion, StoryState, state)
-    }
-    const marker = yield* files.read(join(state.worktree, ".git"))
-    if (marker === undefined) {
-      yield* context.git.addWorktree(state.worktree, state.branch)
-    }
-    yield* laneOf(story).publish(
-      Info.make({ message: `story ${story.id}: resuming ${state.branch}` })
-    )
-    return { state, alreadyMerged: false }
+  const { integrate, prepareWorktree, catchUp, perimeterNow } = yield* makeStoryIntegration({
+    plan,
+    options,
+    context,
+    files,
+    epicBranch,
+    workspace
   })
-
-  /**
-   * Brings a story branch up to date with the epic branch. A story that
-   * started before a dependency was re-merged (or that resumes after other
-   * stories merged) would otherwise build on, and be judged against, code
-   * the epic no longer has. Conflicting hunks take the epic's side: the epic
-   * holds only other stories' merged work, and those paths are theirs.
-   */
-  const catchUp = (story: Story, git: GitToolShape): Effect.Effect<void, FlowError> =>
-    Effect.gen(function* () {
-      if (yield* git.isAncestor(epicBranch, "HEAD")) {
-        return
-      }
-      if ((yield* git.uncommittedFiles).length > 0) {
-        yield* git.commitAll(`${story.id}: work in progress`)
-      }
-      yield* git.merge(epicBranch, `${story.id}: catch up with ${epicBranch}`, {
-        preferIncoming: true
-      })
-      yield* laneOf(story).publish(
-        Info.make({ message: `story ${story.id}: caught up with ${epicBranch}` })
-      )
-    })
-
-  /** The perimeter over everything the branch changed, committed or not. */
-  const perimeterNow = (
-    story: Story,
-    git: GitToolShape
-  ): Effect.Effect<PerimeterCheck, FlowError> =>
-    Effect.gen(function* () {
-      const committed = yield* git.changedFilesVsBase(epicBranch)
-      const uncommitted = yield* git.uncommittedFiles
-      return checkPerimeter([...new Set([...committed, ...uncommitted])], story)
-    })
 
   /** Everything that happens inside a story's worktree: plan, implement, judge, perimeter. */
   const implementStory = Effect.fn("@llm4ts/flow/Stories.implementStory")(function* (
