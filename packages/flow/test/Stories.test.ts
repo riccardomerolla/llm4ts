@@ -54,6 +54,7 @@ import {
   storyTaskPlanInstructions,
   type StoriesOptions,
   type StorySeats,
+  storiesOptions,
   StoryTuning
 } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan, storyHash } from "@llm4ts/flow/StoryPlan"
@@ -2781,6 +2782,32 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       })
       yield* implementStoriesFlow(context, options)
       assert.strictEqual((yield* Ref.get(prompts)).length, 6)
+    })
+  )
+
+  it.effect("the grouped options are the flat ones, by what each is for", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness()
+      const context = yield* makeContext(harness)
+      const flat = yield* makeOptions(harness, single, context, { reviewRounds: 2, failFast: true })
+      const grouped = storiesOptions({
+        plan: flat.plan,
+        files: flat.files,
+        stateDir: flat.stateDir,
+        board: flat.board,
+        workspace: { worktreeRoot: flat.worktreeRoot, contextFor: flat.contextFor },
+        checks: { gates: flat.gates },
+        review: { reviewRounds: 2 },
+        scheduling: { failFast: true }
+      })
+      assert.strictEqual(grouped.reviewRounds, 2)
+      assert.isTrue(grouped.failFast)
+      assert.strictEqual(grouped.worktreeRoot, flat.worktreeRoot)
+      assert.strictEqual(grouped.gates, flat.gates)
+      // No group survives as a field: what the executor takes is the flat form.
+      // (The epic-stories smokes run a whole epic through the grouped call.)
+      assert.isFalse("workspace" in grouped)
+      assert.isFalse("scheduling" in grouped)
     })
   )
 

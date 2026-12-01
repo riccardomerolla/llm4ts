@@ -25,7 +25,12 @@ import { TranscriptEntry } from "@llm4ts/flow/Transcript"
 import { runAction } from "@llm4ts/flow/RefineRound"
 import { EpicRun, appendEpicRun, readEpicRuns } from "@llm4ts/flow/EpicRuns"
 import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
-import { type EpicReport, StoryTuning, type StoryTuningShape } from "@llm4ts/flow/Stories"
+import {
+  type EpicReport,
+  StoryTuning,
+  type StoryTuningShape,
+  storiesOptions
+} from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingGiven } from "@llm4ts/flow/Settings"
 import { loadTranscript, nodeTranscriptFiles } from "@llm4ts/runner/Transcripts"
@@ -974,6 +979,52 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           })
           const setupCommand = worktreeSetupCommand(environment, pack)
           const healthUrl = serverHealthUrl(localServer, environment)
+          // Each story's seats, rebound to its worktree and metered (ADR 0013).
+          const meteredSeats: StoriesOptions["contextFor"] = (workDir, contextOptions) =>
+            Effect.gen(function* () {
+              const rebound = yield* contextFor(workDir, contextOptions)
+              const coderMeter = yield* makeEstimatedUsageMeter(rebound.coder, estimateOptions)
+              const reviewMeter = yield* makeEstimatedUsageMeter(rebound.reasoning, estimateOptions)
+              const seats: StorySeats = {
+                context: {
+                  ...rebound,
+                  coder: coderMeter.service,
+                  reasoning: reviewMeter.service
+                },
+                totals: combineTotals(coderMeter.totals, reviewMeter.totals)
+              }
+              return seats
+            })
+          // A task's `verified:` claims are checked against the tool calls its
+          // transcript shows (ADR 0027 decision 6); no transcript, no check.
+          const toolCalls: NonNullable<StoriesOptions["toolCalls"]> = (story, since) =>
+            context.trace === undefined
+              ? Effect.succeed(undefined)
+              : Effect.map(
+                  loadTranscript(
+                    nodeTranscriptFiles,
+                    join(input.workDir, ".llm4ts", "transcripts", context.trace.runId),
+                    { lane: story.id }
+                  ),
+                  (entries) =>
+                    entries === undefined
+                      ? undefined
+                      : entries.flatMap((entry) =>
+                          entry._tag === "Tool" && entry.at >= since ? [entry.args] : []
+                        )
+                )
+          const storySystem: NonNullable<StoriesOptions["system"]> = (story) =>
+            Effect.succeed(
+              [
+                "House rules of the target repository (CONTRIBUTING.md):",
+                guidance,
+                "",
+                `Imitate the exemplar feature before inventing anything. Story id: ${story.id}.`,
+                ...appDirNote,
+                ...(orientation === undefined ? [] : ["", orientation]),
+                ...(toolsNote === undefined ? [] : ["", toolsNote])
+              ].join("\n")
+            )
           // The executor over one unit: the epic's plan or one refine round.
           const runUnit = (work: {
             readonly plan: StoryPlan
@@ -983,111 +1034,80 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
             implementStoriesFlow(
               { ...context, reasoning: reasoningMeter.service },
               {
-                plan: work.plan,
-                files,
-                stateDir: work.stateDir,
-                epicBranch,
-                worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
-                board: makeLocalBoardSync(files, work.stateDir, work.label),
-                contextFor: (workDir, contextOptions) =>
-                  Effect.gen(function* () {
-                    const rebound = yield* contextFor(workDir, contextOptions)
-                    const coderMeter = yield* makeEstimatedUsageMeter(
-                      rebound.coder,
-                      estimateOptions
-                    )
-                    const reviewMeter = yield* makeEstimatedUsageMeter(
-                      rebound.reasoning,
-                      estimateOptions
-                    )
-                    const seats: StorySeats = {
-                      context: {
-                        ...rebound,
-                        coder: coderMeter.service,
-                        reasoning: reviewMeter.service
-                      },
-                      totals: combineTotals(coderMeter.totals, reviewMeter.totals)
-                    }
-                    return seats
-                  }),
-                ...(setupCommand === undefined
-                  ? {}
-                  : {
-                      setup: inAppDir(appDir, setupIn(nodeProcessExecutor, events, setupCommand)),
-                      setupAgent: settings.setupAgent
-                    }),
-                gates,
-                // Gates with a memory (ADR 0027): a story is charged only with
-                // the failing lines it added to the epic head it started from.
-                gateCommands: commands,
-                appDir,
-                ...(testGate === undefined ? {} : { testGate }),
-                ...settings.executor,
-                // A task's `verified:` claims are checked against the tool calls
-                // its transcript shows (ADR 0027 decision 6); no transcript, no check.
-                toolCalls: (story, since) =>
-                  context.trace === undefined
-                    ? Effect.succeed(undefined)
-                    : Effect.map(
-                        loadTranscript(
-                          nodeTranscriptFiles,
-                          join(input.workDir, ".llm4ts", "transcripts", context.trace.runId),
-                          { lane: story.id }
-                        ),
-                        (entries) =>
-                          entries === undefined
-                            ? undefined
-                            : entries.flatMap((entry) =>
-                                entry._tag === "Tool" && entry.at >= since ? [entry.args] : []
-                              )
-                      ),
-                // With a roster, the judge and the verifier are leased per story,
-                // away from the executor coding it (ADR 0019).
-                ...(options.storyJudge === undefined
-                  ? {}
-                  : {
-                      judge: options.storyJudge({
-                        plan: work.plan,
-                        budget: contextBudget,
-                        reasoning: reasoningMeter.service,
+                ...storiesOptions({
+                  plan: work.plan,
+                  files,
+                  stateDir: work.stateDir,
+                  board: makeLocalBoardSync(files, work.stateDir, work.label),
+                  workspace: {
+                    epicBranch,
+                    worktreeRoot: worktreeRootFor(input.workDir, plan.epicId, environment),
+                    contextFor: meteredSeats,
+                    ...(setupCommand === undefined
+                      ? {}
+                      : {
+                          setup: inAppDir(
+                            appDir,
+                            setupIn(nodeProcessExecutor, events, setupCommand)
+                          ),
+                          setupAgent: settings.setupAgent
+                        }),
+                    appDir,
+                    system: storySystem
+                  },
+                  checks: {
+                    gates,
+                    // Gates with a memory (ADR 0027): a story is charged only with
+                    // the failing lines it added to the epic head it started from.
+                    gateCommands: commands,
+                    ...(testGate === undefined ? {} : { testGate })
+                  },
+                  // With a roster, the judge and the verifier are leased per story,
+                  // away from the executor coding it (ADR 0019).
+                  judgment: {
+                    ...(options.storyJudge === undefined
+                      ? {}
+                      : {
+                          judge: options.storyJudge({
+                            plan: work.plan,
+                            budget: contextBudget,
+                            reasoning: reasoningMeter.service,
+                            events,
+                            files,
+                            houseRules: guidance
+                          })
+                        }),
+                    ...(options.rescue === true ? { rescue: true } : {})
+                  },
+                  tasks: {
+                    toolCalls,
+                    verifyBlocked: (story, need, workDir, seats) =>
+                      verifyBlockedOn(
+                        seats.context.roster?.forRole("verifier") ?? seats.context.reasoning,
                         events,
                         files,
-                        houseRules: guidance
-                      })
-                    }),
-                verifyBlocked: (story, need, workDir, seats) =>
-                  verifyBlockedOn(
-                    seats.context.roster?.forRole("verifier") ?? seats.context.reasoning,
-                    events,
-                    files,
-                    work.plan
-                  )(story, need, workDir),
-                // A roster waits for its own executors (the story's next lease
-                // does); without one, poll the single coder's engine.
-                awaitRecovery:
-                  context.roster === undefined
-                    ? awaitServer(
-                        healthUrl === undefined ? undefined : httpProbe(healthUrl),
-                        events
-                      )
-                    : () => Effect.void,
-                system: (story) =>
-                  Effect.succeed(
-                    [
-                      "House rules of the target repository (CONTRIBUTING.md):",
-                      guidance,
-                      "",
-                      `Imitate the exemplar feature before inventing anything. Story id: ${story.id}.`,
-                      ...appDirNote,
-                      ...(orientation === undefined ? [] : ["", orientation]),
-                      ...(toolsNote === undefined ? [] : ["", toolsNote])
-                    ].join("\n")
-                  ),
-                concurrency,
-                ...(context.control === undefined
-                  ? {}
-                  : { control: context.control, controlEpic: epicId }),
-                ...(options.rescue === true ? { rescue: true } : {}),
+                        work.plan
+                      )(story, need, workDir)
+                  },
+                  scheduling: {
+                    concurrency,
+                    // A roster waits for its own executors (the story's next lease
+                    // does); without one, poll the single coder's engine.
+                    awaitRecovery:
+                      context.roster === undefined
+                        ? awaitServer(
+                            healthUrl === undefined ? undefined : httpProbe(healthUrl),
+                            events
+                          )
+                        : () => Effect.void,
+                    ...(context.control === undefined
+                      ? {}
+                      : { control: context.control, controlEpic: epicId })
+                  }
+                }),
+                // What the flags and the environment set, then the flow's own
+                // policy for this unit over all of it (ADR 0042).
+                ...settings.executor,
                 ...(options.stories === undefined ? {} : options.stories(unitContext(work)))
               }
             ).pipe(Effect.provideService(StoryTuning, settings.tuning))

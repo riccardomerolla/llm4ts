@@ -890,6 +890,87 @@ export const combined = (first: ReviewResult, second: ReviewResult): ReviewResul
  * Markdown list per story under the executor's state directory, absent when
  * nothing was deferred.
  */
+// ---- The options, by concern (ADR 0062) ---------------------------------------
+
+/** Where stories work and what every turn is told. */
+export type StoryWorkspaceOptions = Pick<
+  StoriesOptions,
+  | "worktreeRoot"
+  | "epicBranch"
+  | "contextFor"
+  | "setup"
+  | "setupAgent"
+  | "appDir"
+  | "system"
+  | "contract"
+>
+
+/** What a change must pass, in a worktree and on the epic after a merge. */
+export type StoryCheckOptions = Pick<
+  StoriesOptions,
+  "gates" | "gateCommands" | "testGate" | "oracleRules" | "mergeRevisions"
+>
+
+/** The review lenses: where they run, how long, and how their findings are fixed. */
+export type StoryReviewOptions = Pick<
+  StoriesOptions,
+  | "reviewAt"
+  | "reviewRounds"
+  | "reviewers"
+  | "maxRounds"
+  | "deferNonBlocking"
+  | "fix"
+  | "votes"
+  | "fixer"
+>
+
+/** The story judge and the rescue behind it. */
+export type StoryJudgmentOptions = Pick<
+  StoriesOptions,
+  "judge" | "judgeRounds" | "judgeBar" | "rescue"
+>
+
+/** How a story's tasks are planned and run. */
+export type StoryTaskOptions = Pick<
+  StoriesOptions,
+  | "redPhase"
+  | "planTasks"
+  | "taskConcurrency"
+  | "contextChars"
+  | "stall"
+  | "toolCalls"
+  | "verifyBlocked"
+>
+
+/** Which stories run when, and what can steer the run. */
+export type StorySchedulingOptions = Pick<
+  StoriesOptions,
+  "concurrency" | "failFast" | "awaitRecovery" | "control" | "controlPollMs" | "controlEpic"
+>
+
+/** `StoriesOptions` with its fields grouped by what they are for. */
+export interface GroupedStoriesOptions extends Pick<
+  StoriesOptions,
+  "plan" | "files" | "stateDir" | "board"
+> {
+  readonly workspace: StoryWorkspaceOptions
+  readonly checks: StoryCheckOptions
+  readonly review?: StoryReviewOptions
+  readonly judgment?: StoryJudgmentOptions
+  readonly tasks?: StoryTaskOptions
+  readonly scheduling?: StorySchedulingOptions
+}
+
+/**
+ * The executor's options from their grouped form. The flat `StoriesOptions`
+ * stays what `implementStoriesFlow` takes, so a caller written against it
+ * changes nothing; a new one reads better grouped.
+ */
+export const storiesOptions = (grouped: GroupedStoriesOptions): StoriesOptions => {
+  const { workspace, checks, review, judgment, tasks, scheduling, ...core } = grouped
+  return { ...core, ...workspace, ...checks, ...review, ...judgment, ...tasks, ...scheduling }
+}
+
 /**
  * The executor's tuning: what a run rarely changes and no step of a flow
  * needs to name. A `Context.Reference`, so a flow provides it once around

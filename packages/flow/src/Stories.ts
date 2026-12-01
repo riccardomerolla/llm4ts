@@ -48,6 +48,7 @@ import {
 
 export {
   StoryTuning,
+  storiesOptions,
   withTuning,
   ExcusedDimension,
   StoryVerdict,
@@ -87,6 +88,13 @@ export {
   launchSummary
 } from "./StoriesModel.ts"
 export type {
+  GroupedStoriesOptions,
+  StoryCheckOptions,
+  StoryJudgmentOptions,
+  StoryReviewOptions,
+  StorySchedulingOptions,
+  StoryTaskOptions,
+  StoryWorkspaceOptions,
   StoryTuningShape,
   StorySeats,
   RedPhase,
