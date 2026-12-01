@@ -33,7 +33,18 @@ export default defineConfig({
       reporter: ["text", "html", "lcov"],
       // About two points under the 2026-11-22 figures (90.0% lines, 79.0%
       // branches), so `pnpm test:coverage` fails when coverage drops (review F10).
-      thresholds: { lines: 88, statements: 87, functions: 85, branches: 77 },
+      thresholds: {
+        lines: 88,
+        statements: 87,
+        functions: 85,
+        branches: 77,
+        // The story executor and the epic-stories shell (ADR 0062), each
+        // set of modules held a little under where the refactor left it.
+        // `flows/lib/epic-stories.ts`, the program, is run by the smokes as
+        // a child process, which in-process coverage cannot see.
+        "packages/flow/src/Stor*.ts": { lines: 92, statements: 92, functions: 90, branches: 80 },
+        "flows/lib/epic-stories-*.ts": { lines: 94, statements: 94, functions: 84, branches: 86 }
+      },
       include: ["packages/**/src/**/*.ts", "flows/**/*.ts", "kits/**/*.ts"],
       exclude: [
         "**/test/**",

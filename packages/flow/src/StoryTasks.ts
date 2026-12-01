@@ -109,9 +109,16 @@ export const asideTaskRunner = (deps: AsideTaskDeps) => {
       if (roster !== undefined && (yield* roster.available("coder")) === 0) {
         return "declined" as const
       }
-      // A previous run's leftovers go first.
+      // A previous run's leftovers go first. The worktree and its branch are
+      // then held by the scope: released when the task merges, hands back,
+      // fails or is interrupted, and when creating them stops halfway.
       yield* cleanUp
-      yield* context.git.addWorktreeNewBranch(where, branch, state.branch)
+      yield* Effect.acquireRelease(
+        context.git
+          .addWorktreeNewBranch(where, branch, state.branch)
+          .pipe(Effect.onError(() => cleanUp)),
+        () => cleanUp
+      )
       // The coder is held for the work only: its slot is free again before
       // the merge waits for the story's coder to finish its own task.
       const blockedOn = yield* Effect.scoped(
@@ -196,12 +203,7 @@ export const asideTaskRunner = (deps: AsideTaskDeps) => {
         })
       )
     })
-    return Effect.scoped(
-      Effect.gen(function* () {
-        yield* Effect.addFinalizer(() => cleanUp)
-        return yield* attempt
-      })
-    ).pipe(
+    return Effect.scoped(attempt).pipe(
       Effect.catch((error) =>
         error._tag === "MergeConflict"
           ? Effect.as(
