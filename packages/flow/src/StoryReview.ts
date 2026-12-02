@@ -42,7 +42,8 @@ import {
   issueLines,
   failed,
   type StorySeats,
-  type StoriesOptions
+  type StoriesOptions,
+  frozenTestsLead
 } from "./StoriesModel.ts"
 
 /** What the review of one story needs from the executor running it. */
@@ -71,6 +72,8 @@ export interface StoryReviewDeps {
   readonly evidenceNotes: ReadonlyArray<string>
   readonly gates: Effect.Effect<ReviewResult, FlowError>
   readonly triage: GateTriageOptions
+  /** The red tests frozen by test-first (ADR 0053), as they stand at each verdict. */
+  readonly frozenTests: Effect.Effect<ReadonlyArray<string>>
   readonly reviewRounds: number
   readonly judgeRounds: number
   readonly judgePath: string
@@ -123,6 +126,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
     evidenceNotes,
     gates,
     triage,
+    frozenTests,
     reviewRounds,
     judgeRounds,
     judgePath,
@@ -172,6 +176,9 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
         // A re-check is held to what it found before (ADR 0061): the judge
         // closes its own findings instead of scoring the story afresh.
         ...judgeRecheckLead(prior),
+        // No fix can change the red tests: the story is not judged on how
+        // they are written.
+        ...frozenTestsLead(yield* frozenTests),
         ...(evidenceNotes.length === 0
           ? []
           : [
@@ -288,7 +295,9 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
   const rescue = (
     standing: ReviewResult,
     why: string,
-    round: number
+    round: number,
+    /** The judge's own findings among `standing`: what its verdict after the rescue re-checks. */
+    judged: ReadonlyArray<ReviewIssue>
   ): Effect.Effect<string | undefined, FlowError> =>
     Effect.gen(function* () {
       const rescuer = storyContext.rescuer
@@ -324,7 +333,9 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
       if (options.judge === undefined) {
         return "gates green after a rescue"
       }
-      const { verdict } = yield* judgeOnce(options.judge, round)
+      // A re-check, like every verdict after the first (ADR 0061): the rescue
+      // answered these findings, so the judge says whether they are closed.
+      const { verdict } = yield* judgeOnce(options.judge, round, judged)
       if (!clears(policy, verdict)) {
         return yield* failed(
           story,
@@ -474,7 +485,8 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
               gateOpen.length > 0
                 ? `its gates are still red after ${roundsRan}`
                 : `judge not cleared after ${roundsRan}`,
-              (yield* Ref.get(judgeRuns)) + 1
+              (yield* Ref.get(judgeRuns)) + 1,
+              judgeOpen
             )
       // A rescue that cleared the story answered the gates and the judge.
       const left =
@@ -575,7 +587,8 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
           empty
             ? `the story's code is not in place after ${revisions}`
             : `judge not cleared after ${revisions}`,
-          round + 1
+          round + 1,
+          verdict.issues
         )
         if (rescued !== undefined) {
           return { note: rescued, inPlace: false }

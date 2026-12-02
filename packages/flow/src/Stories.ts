@@ -5,6 +5,7 @@
 // target's gates run on the epic branch after every merge. Scheduling,
 // gating, resume and failure policy live here; seats come from `contextFor`.
 import * as Effect from "effect/Effect"
+import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
@@ -60,6 +61,7 @@ export {
 } from "./StoryServices.ts"
 export type { StoriesInput } from "./StoryServices.ts"
 export {
+  frozenTestsLead,
   StoryTuning,
   storiesOptions,
   withTuning,
@@ -316,6 +318,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       evidenceNotes,
       gates,
       triage,
+      frozenTests: Effect.map(Ref.get(redTests), (red) => red?.frozen ?? []),
       reviewRounds,
       judgeRounds,
       judgePath: judgePath(story),

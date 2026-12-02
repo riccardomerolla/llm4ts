@@ -51,6 +51,7 @@ import {
   renderEpicReport,
   startingCodeOf,
   storyPrompt,
+  frozenTestsLead,
   redTestsNote,
   storyTaskPlanInstructions,
   type StoriesOptions,
@@ -2636,6 +2637,28 @@ describe("Stories executor: test-first red phase (ADR 0042)", () => {
     )
   })
 
+  it.effect("the judge is told which tests are frozen and not to hold the story to them", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ changedFor: () => ["src/features/a/index.ts"] })
+      const context = yield* makeContext(harness)
+      const subjects: Array<string> = []
+      const options = yield* makeOptions(harness, single, context, {
+        redPhase: () => Effect.succeed({ frozen: ["src/features/a/a.test.ts"], parked: [] }),
+        judge: (_item, text) =>
+          Effect.sync(() => {
+            subjects.push(text)
+            return clean
+          })
+      })
+      const report = yield* implementStoriesFlow(context, options)
+      assert.strictEqual(report.stories[0]?.status, "done")
+      assert.include(subjects[0] ?? "", "Frozen tests (test-first)")
+      assert.include(subjects[0] ?? "", "- src/features/a/a.test.ts")
+      assert.include(subjects[0] ?? "", "Do not mark any dimension down for how these")
+      assert.deepStrictEqual(frozenTestsLead([]), [])
+    })
+  )
+
   it.effect("runs once before the tasks, records the frozen tests, and resume skips it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ changedFor: () => ["src/features/a/index.ts"] })
@@ -3014,6 +3037,33 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       assert.include(asked, "You are taking over story a")
       assert.include(asked, "judge not cleared after 2 story review rounds")
       assert.include(asked, "never good enough")
+    })
+  )
+
+  it.effect("the verdict after a rescue re-checks the judge's earlier findings", () =>
+    Effect.gen(function* () {
+      const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+      const turns = yield* Ref.make(0)
+      const subjects: Array<string> = []
+      const { context, options } = yield* storyRun(
+        lensSeat({}, prompts),
+        {
+          reviewRounds: 2,
+          rescue: true,
+          judge: (_item, text) =>
+            Effect.map(Ref.get(turns), (n) => {
+              subjects.push(text)
+              return n === 0 ? red("never good enough") : clean
+            })
+        },
+        {},
+        scriptedCoder(turns, () => "fixed")
+      )
+      const report = yield* implementStoriesFlow(context, options)
+      assert.strictEqual(report.stories[0]?.status, "done")
+      const afterRescue = subjects.at(-1) ?? ""
+      assert.include(afterRescue, "Re-check (not part of the diff)")
+      assert.include(afterRescue, "never good enough")
     })
   )
 

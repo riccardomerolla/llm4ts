@@ -520,6 +520,23 @@ export const judgeRecheckLead = (prior: ReadonlyArray<ReviewIssue>): ReadonlyArr
         ""
       ]
 
+/**
+ * What the judge is told about the red tests (ADR 0053): they were written
+ * before the implementation and are frozen, so nothing the story's fix
+ * turns do can change them. Nothing when the story has none.
+ */
+export const frozenTestsLead = (frozen: ReadonlyArray<string>): ReadonlyArray<string> =>
+  frozen.length === 0
+    ? []
+    : [
+        "Frozen tests (test-first): these files were written before the implementation and",
+        "cannot be changed by the story any more:",
+        ...frozen.map((path) => `- ${path}`),
+        "Judge the implementation against them. Do not mark any dimension down for how these",
+        "files themselves are written; a weakness in them is not something a fix can close.",
+        ""
+      ]
+
 /** The coder plans its own tasks from the story — the orchestrator split the epic, not the story. */
 export const defaultPlanTasks = (
   seats: StorySeats,
