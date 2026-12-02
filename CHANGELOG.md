@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.22.1
+
+Two fixes from a live epic-stories run with real agents.
+
+### Fixed
+
+- **The verdict after a rescue is a re-check.** The judge is shown the
+  findings the rescue answered and says whether they are closed, as every
+  verdict after the first does (ADR 0061). It used to judge the story
+  afresh, and could fail a rescued story on findings no round had raised.
+- **A story is not held to how its frozen red tests are written.** Under
+  test-first (ADR 0053) the red tests cannot be changed once frozen, so a
+  judge that marked them down sent the story round after round for
+  something no fix turn could close. The judge is now told which test files
+  are frozen and to judge the implementation against them.
+
+### Changed
+
+- `specs/pending/epic-stories-refactor.md` moved to `specs/completed/`.
+
 ## 4.22.0
 
 The epic-stories refactor is complete (ADR 0062). What a run does is
