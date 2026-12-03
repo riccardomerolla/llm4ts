@@ -1,5 +1,50 @@
 # Changelog
 
+## 4.23.0
+
+Smaller stories and a supervisor for epic-stories (ADR 0063), from real
+runs where a weaker coder kept failing the judge on large stories and one
+failed story held the rest of the epic.
+
+### Changed
+
+- **Stories are small by default.** The planner writes one or two
+  acceptance criteria per story, one file and its test or one behaviour
+  each, and splits anything larger into stories that depend on each other.
+  **This changes every new plan:** pass `--story-size normal` (or set
+  `LLM4TS_STORY_SIZE=normal`) for stories of up to six criteria, as before.
+  An existing `plan.md` is not re-planned.
+- A story with more acceptance criteria than its size allows is sent back
+  to the planner once, then named for you to split in `plan.md`.
+
+### Added
+
+- **A supervisor over the epic.** When a story fails, a supervisor reads
+  its findings against the whole epic (what its dependencies provide, where
+  every story stands), adds `Supervisor n` tasks and advice to the story's
+  plan, and the story is retried once before its dependents are put on
+  hold. When a review round leaves as many findings as the one before, its
+  note opens the next fix turn. It adds tasks and advice only: it never
+  changes the story plan, a frozen test or a rule, and when a story needs
+  one of those it says what you have to decide, on the story's failure
+  reason. One retry per story and at most `max(2, stories / 3)` per run.
+  On by default for `epic-stories`; `--no-supervisor` or
+  `LLM4TS_SUPERVISOR=off` turns it off.
+- **The supervisor in the watch view.** `llm4ts watch`, the `--ui tree`
+  view and `watch --web` show it once a run has one: what it did last, to
+  which story, and its retries against its budget.
+- `StorySupervisor`, a service `implementStoriesFlow` reads when a flow
+  provides it (`StorySupervisorLive`), and the `SupervisorActed` event.
+  `EpicStoriesOptions.supervisor` turns it on for a flow built on
+  `runEpicStories`.
+
+### Fixed
+
+- **A rescue can no longer lose a story to a frozen test.** The rescue
+  turn is told which red tests are frozen, and one it changed is put back
+  as the red phase froze it before the gates run. A story used to fail on
+  "frozen red test changed" after a rescue that rewrote one.
+
 ## 4.22.1
 
 Two fixes from a live epic-stories run with real agents.
