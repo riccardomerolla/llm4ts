@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.25.0
 
 ### Added
 

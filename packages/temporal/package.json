@@ -1,6 +1,6 @@
 {
   "name": "@llm4ts/temporal",
-  "version": "4.24.1",
+  "version": "4.25.0",
   "private": true,
   "description": "Temporal activities and a workflow that run llm4ts flows",
   "license": "MIT",
