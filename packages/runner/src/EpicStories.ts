@@ -976,6 +976,19 @@ const unfreezeStory = Effect.fnUntraced(function* (run: EpicProgram, unit: EpicU
     StoryStateVersion,
     StoryState
   )
+  // The task that rewrites them goes on the story's plan: without a plan
+  // nothing would carry it, and released tests would simply be unfrozen.
+  const store = makePlanStore(files)
+  const planPath = join(unit.stateDir, `stories/${story.id}.plan.md`)
+  const tasks = yield* store.load(planPath)
+  if (tasks === undefined) {
+    yield* events.publish(
+      Info.make({
+        message: `--unfreeze: story ${story.id} has no task plan yet, so nothing is released: run it first`
+      })
+    )
+    return
+  }
   const released =
     stored === undefined
       ? []
@@ -989,31 +1002,26 @@ const unfreezeStory = Effect.fnUntraced(function* (run: EpicProgram, unit: EpicU
     )
     return
   }
-  const store = makePlanStore(files)
-  const planPath = join(unit.stateDir, `stories/${story.id}.plan.md`)
-  const tasks = yield* store.load(planPath)
-  if (tasks !== undefined) {
-    yield* store.save(
-      planPath,
-      Plan.make({
-        ...tasks,
-        tasks: [
-          ...tasks.tasks,
-          Task.make({
-            title: "Rewrite the released red tests",
-            description: [
-              "A person released these red tests because they are what is wrong; you may change them now:",
-              ...released.map((path) => `- ${path}`),
-              "Rewrite them to check the same outcomes directly: no reflection to reach the subject, no",
-              "stub that is never used, no test of the test framework. Keep every `[story#n]` tag they",
-              "carry in a test name. Then remove anything the production code did only to satisfy the",
-              "old tests. They are frozen again when your tasks finish."
-            ].join("\n")
-          })
-        ]
-      })
-    )
-  }
+  yield* store.save(
+    planPath,
+    Plan.make({
+      ...tasks,
+      tasks: [
+        ...tasks.tasks,
+        Task.make({
+          title: "Rewrite the released red tests",
+          description: [
+            "A person released these red tests because they are what is wrong; you may change them now:",
+            ...released.map((path) => `- ${path}`),
+            "Rewrite them to check the same outcomes directly: no reflection to reach the subject, no",
+            "stub that is never used, no test of the test framework. Keep every `[story#n]` tag they",
+            "carry in a test name. Then remove anything the production code did only to satisfy the",
+            "old tests. They are frozen again when your tasks finish."
+          ].join("\n")
+        })
+      ]
+    })
+  )
   yield* files.remove(reviewStatePath(unit.stateDir, story.id))
   yield* files.remove(judgeVerdictPath(unit.stateDir, story.id))
   yield* events.publish(
