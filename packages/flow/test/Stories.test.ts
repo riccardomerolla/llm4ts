@@ -56,7 +56,12 @@ import {
   storyTaskPlanInstructions,
   type StoriesOptions,
   type StorySeats,
+  type SupervisedFailure,
+  type SupervisedStall,
   storiesOptions,
+  StorySupervisorLive,
+  SupervisorPlan,
+  supervisedRetriesPerStory,
   StoryGateRunnerLive,
   StoryJudgeLive,
   StoryTuning
@@ -2884,6 +2889,185 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
     })
   )
 
+  describe("the supervisor (ADR 0063)", () => {
+    const tasksFor = (title: string) =>
+      SupervisorPlan.make({
+        diagnosis: "the export is missing",
+        tasks: [{ title, description: "Add the export the judge asked for." }],
+        advice: "Story b already provides the type: import it."
+      })
+
+    it.effect("a failed story gets tasks and advice on its plan and one retry", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const seen: Array<SupervisedFailure> = []
+        const supervised = yield* Ref.make(false)
+        const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+          reviewRounds: 1,
+          judge: () =>
+            Effect.map(Ref.get(supervised), (done) => (done ? clean : red("export missing")))
+        })
+        const report = yield* implementStoriesFlow(context, options).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: (failure) =>
+                Effect.as(
+                  Effect.andThen(
+                    Effect.sync(() => seen.push(failure)),
+                    Ref.set(supervised, true)
+                  ),
+                  tasksFor("add the export")
+                ),
+              onStalledReview: () => Effect.succeed(undefined)
+            })
+          )
+        )
+        assert.strictEqual(report.stories[0]?.status, "done")
+        assert.strictEqual(seen.length, 1)
+        assert.strictEqual(seen[0]?.kind, "judge")
+        assert.include(seen[0]?.reason ?? "", "judge not cleared")
+        assert.include(seen[0]?.findings ?? "", "export missing")
+        assert.deepStrictEqual(
+          seen[0]?.epic.map((entry) => entry.id),
+          ["a"]
+        )
+        const tasks = yield* options.files.read("/repo/.llm4ts/epics/single/stories/a.plan.md")
+        assert.include(tasks ?? "", "Supervisor 1: add the export")
+        assert.include(tasks ?? "", "Story b already provides the type")
+        const findings = yield* options.files.read(
+          "/repo/.llm4ts/epics/single/stories/a.findings.md"
+        )
+        assert.include(findings ?? "", "supervisor — the export is missing")
+      })
+    )
+
+    it.effect("a story is sent back once: the second failure stands", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const asked = yield* Ref.make(0)
+        const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+          reviewRounds: 1,
+          judge: () => Effect.succeed(red("never good enough"))
+        })
+        const report = yield* implementStoriesFlow(context, options).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: () =>
+                Effect.as(
+                  Ref.update(asked, (n) => n + 1),
+                  tasksFor("try again")
+                ),
+              onStalledReview: () => Effect.succeed(undefined)
+            })
+          )
+        )
+        assert.strictEqual(report.stories[0]?.status, "failed")
+        assert.strictEqual(yield* Ref.get(asked), supervisedRetriesPerStory)
+      })
+    )
+
+    it.effect("no tasks means no retry, and what a person must decide is on the report", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const judged = yield* Ref.make(0)
+        const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+          reviewRounds: 1,
+          judge: () =>
+            Effect.as(
+              Ref.update(judged, (n) => n + 1),
+              red("the frozen test is wrong")
+            )
+        })
+        const report = yield* implementStoriesFlow(context, options).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: () =>
+                Effect.succeed(
+                  SupervisorPlan.make({
+                    diagnosis: "the red test asserts the old contract",
+                    tasks: [],
+                    advice: "",
+                    needsPerson: "amend the frozen test a.test.ts"
+                  })
+                ),
+              onStalledReview: () => Effect.succeed(undefined)
+            })
+          )
+        )
+        assert.strictEqual(report.stories[0]?.status, "failed")
+        assert.strictEqual(yield* Ref.get(judged), 1)
+        assert.include(
+          report.stories[0]?.reason ?? "",
+          "supervisor: the red test asserts the old contract; needs a person: amend the frozen test a.test.ts"
+        )
+      })
+    )
+
+    it.effect("a supervisor that cannot answer leaves the story as it failed", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+          reviewRounds: 1,
+          judge: () => Effect.succeed(red("never good enough"))
+        })
+        const report = yield* implementStoriesFlow(context, options).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: () => Effect.fail(FlowAborted.make({ message: "the seat is down" })),
+              onStalledReview: () => Effect.succeed(undefined)
+            })
+          )
+        )
+        assert.strictEqual(report.stories[0]?.status, "failed")
+        assert.notInclude(report.stories[0]?.reason ?? "", "supervisor")
+      })
+    )
+
+    it.effect("a review that is not converging gets one note in its next fix turn", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const stalls: Array<SupervisedStall> = []
+        const told: Array<string> = []
+        const turns = yield* Ref.make(0)
+        const { context, options } = yield* storyRun(
+          lensSeat({ a: [finding("still slow")] }, prompts, true),
+          { reviewRounds: 4 }
+        )
+        const coderSeat = scriptedCoder(turns, (_turn, prompt) => {
+          told.push(prompt)
+          return "done"
+        })
+        const scripted: StoriesOptions = {
+          ...options,
+          contextFor: (workDir, contextOptions) =>
+            Effect.map(options.contextFor(workDir, contextOptions), (seats) => ({
+              ...seats,
+              context: { ...seats.context, coder: coderSeat }
+            }))
+        }
+        yield* implementStoriesFlow(context, scripted).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: () => Effect.succeed(undefined),
+              onStalledReview: (stall) =>
+                Effect.sync(() => {
+                  stalls.push(stall)
+                  return "Settle the slow path first: story b caches this already."
+                })
+            })
+          )
+        )
+        // Round 2 left as many findings as round 1: one note, once.
+        assert.strictEqual(stalls.length, 1)
+        assert.strictEqual(stalls[0]?.round, 2)
+        assert.include(stalls[0]?.findings ?? "", "still slow")
+        const advised = told.filter((prompt) => prompt.includes("From the epic's supervisor"))
+        assert.strictEqual(advised.length, 1)
+        assert.include(advised[0] ?? "", "story b caches this already")
+      })
+    )
+  })
+
   it.effect("tuning provided around the executor fills what the options leave unset", () =>
     Effect.gen(function* () {
       const asked = (overrides: Partial<StoriesOptions>) =>
@@ -3064,6 +3248,55 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       const afterRescue = subjects.at(-1) ?? ""
       assert.include(afterRescue, "Re-check (not part of the diff)")
       assert.include(afterRescue, "never good enough")
+    })
+  )
+
+  it.effect("a frozen red test the rescue changed is put back before the gates run", () =>
+    Effect.gen(function* () {
+      const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+      const told: Array<string> = []
+      const restored: Array<string> = []
+      const turns = yield* Ref.make(0)
+      const frozen = "src/features/a/a.test.ts"
+      const { context, options } = yield* storyRun(
+        lensSeat({}, prompts),
+        {
+          reviewRounds: 1,
+          rescue: true,
+          redPhase: () => Effect.succeed({ frozen: [frozen], parked: [] }),
+          judge: () => Effect.map(Ref.get(turns), (n) => (n === 0 ? red("not good enough") : clean))
+        },
+        // After the rescue the story's change includes the frozen test: it rewrote it.
+        {
+          changedFor: () =>
+            told.length === 0 ? ["src/features/a/index.ts"] : ["src/features/a/index.ts", frozen]
+        },
+        scriptedCoder(turns, (_turn, prompt) => {
+          told.push(prompt)
+          return "fixed"
+        })
+      )
+      const watched: StoriesOptions = {
+        ...options,
+        contextFor: (workDir, contextOptions) =>
+          Effect.map(options.contextFor(workDir, contextOptions), (seats) => ({
+            ...seats,
+            context: {
+              ...seats.context,
+              git: {
+                ...seats.context.git,
+                restorePaths: (source: string, paths: ReadonlyArray<string>) =>
+                  Effect.sync(() => {
+                    restored.push(`${source}:${paths.join(",")}`)
+                  })
+              }
+            }
+          }))
+      }
+      yield* implementStoriesFlow(context, watched)
+      assert.include(told.join("\n"), "Frozen red tests (do not edit these files")
+      assert.include(told.join("\n"), `- ${frozen}`)
+      assert.include(restored, `checkpoint:${frozen}`)
     })
   )
 

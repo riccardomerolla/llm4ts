@@ -41,6 +41,14 @@ const responder = (
     "    acceptance: testFirst ? [`the note ${id} exists`, `the note ${id} names itself`] : [],",
     "    provides: [`notes/${id}.txt`], ...extra",
     "  })",
+    '  if (prompt.includes("You supervise a team of coding agents")) {',
+    '    note("supervisor")',
+    "    return JSON.stringify({",
+    '      diagnosis: "the note is incomplete",',
+    '      tasks: [{ title: "Complete the note", description: "Write the missing line." }],',
+    '      advice: "Keep the note to one line."',
+    "    })",
+    "  }",
     '  if (prompt.includes("The epic below is finished")) {',
     '    note("refine")',
     '    return JSON.stringify({ stories: [story("gamma", [])], notPlanned: [] })',
@@ -180,6 +188,29 @@ describe("epic-stories smoke", () => {
   )
 
   it(
+    "a failed story goes to the supervisor, gets a task and is retried to done",
+    () => {
+      // The judge clears a story only once the supervisor has been asked about it.
+      const afterSupervisor =
+        "() => { const seen = fs.existsSync(process.env.SMOKE_CALLS) && fs.readFileSync(process.env.SMOKE_CALLS, 'utf8').includes('supervisor'); return JSON.stringify({ scores: ['provides', 'scope', 'house-style', 'tests'].map((name) => ({ name, score: name === 'provides' && !seen ? 1 : 2, reasoning: 'the note is incomplete' })) }) }"
+      const fixture = start(afterSupervisor)
+      const result = run(fixture, ["--no-test-first", "--no-rescue", "--review-rounds", "1"])
+      assert.strictEqual(result.status, 0, failureReport("supervised", result))
+      assert.include(result.stdout, "2 done, 0 failed, 0 waiting", failureReport("sup", result))
+      assert.include(result.stdout, "supervisor — the note is incomplete; retrying with 1 task(s)")
+      const ran = calls(fixture)
+      // Asked once, about alpha; beta then passes on its own.
+      assert.strictEqual(count(ran, "supervisor"), 1)
+      const dir = epicDir(fixture)
+      assert.include(
+        readFileSync(join(dir, "stories", "alpha.plan.md"), "utf8"),
+        "Supervisor 1: Complete the note"
+      )
+    },
+    timeout
+  )
+
+  it(
     "--refine plans a follow-up round on a finished epic and runs it",
     () => {
       const fixture = start()
@@ -246,7 +277,13 @@ describe("epic-stories smoke", () => {
       const never =
         "() => JSON.stringify({ scores: ['provides', 'scope', 'house-style', 'tests'].map((name) => ({ name, score: name === 'provides' ? 1 : 2, reasoning: 'the note is incomplete' })) })"
       const fixture = start(never)
-      const result = run(fixture, ["--no-test-first", "--no-rescue", "--review-rounds", "2"])
+      const result = run(fixture, [
+        "--no-test-first",
+        "--no-rescue",
+        "--no-supervisor",
+        "--review-rounds",
+        "2"
+      ])
       assert.notStrictEqual(result.status, 0, failureReport("failing run", result))
       const out = `${result.stdout}\n${result.stderr}`
       assert.include(out, "0 done, 1 failed, 1 waiting", failureReport("failing run", result))

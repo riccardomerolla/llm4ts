@@ -176,6 +176,25 @@ export interface TreeJudge {
   readonly borrowed: number
 }
 
+/** The epic's supervisor (ADR 0063); undefined when the run has none. */
+export interface TreeSupervisor {
+  readonly retried: number
+  readonly declined: number
+  readonly advised: number
+  /** Supervised retries spent in the run, and how many it may spend. */
+  readonly spent: number
+  readonly budget: number | undefined
+  /** What it did last. */
+  readonly last:
+    | {
+        readonly lane: string
+        readonly action: "retried" | "declined" | "advised"
+        readonly note: string
+        readonly needsPerson?: string
+      }
+    | undefined
+}
+
 /** The latest story verdict (`StoryJudged`). */
 export interface TreeVerdict {
   readonly lane: string
@@ -213,6 +232,7 @@ export interface TreeState {
   /** Executors out of the round, with the roster's reason. */
   readonly exclusions: ReadonlyArray<{ readonly executor: string; readonly reason: string }>
   readonly judge: TreeJudge
+  readonly supervisor: TreeSupervisor | undefined
   readonly verdict: TreeVerdict | undefined
   readonly judgments: ReadonlyArray<TreeJudgment>
   readonly log: ReadonlyArray<TreeLogEntry>
@@ -257,6 +277,7 @@ export const emptyTree = (options: TreeOptions = {}): TreeState => ({
   leases: [],
   exclusions: [],
   judge: { executor: undefined, reviews: 0, verdicts: 0, borrowed: 0 },
+  supervisor: undefined,
   verdict: undefined,
   judgments: [],
   log: [],
@@ -601,6 +622,44 @@ const reduceEvent = (state: TreeState, at: number, event: FlowEvent): TreeState 
         }
       }))
       return logged(handed, { at, source: "lane", who: lane.id, what })
+    }
+    case "SupervisorActed": {
+      const before: TreeSupervisor = current.supervisor ?? {
+        retried: 0,
+        declined: 0,
+        advised: 0,
+        spent: 0,
+        budget: undefined,
+        last: undefined
+      }
+      const supervisor: TreeSupervisor = {
+        retried: before.retried + (event.action === "retried" ? 1 : 0),
+        declined: before.declined + (event.action === "declined" ? 1 : 0),
+        advised: before.advised + (event.action === "advised" ? 1 : 0),
+        spent: event.spent ?? before.spent,
+        budget: event.budget ?? before.budget,
+        last:
+          event.action === "watching"
+            ? before.last
+            : {
+                lane: event.lane,
+                action: event.action,
+                note: event.note,
+                ...(event.needsPerson === undefined ? {} : { needsPerson: event.needsPerson })
+              }
+      }
+      if (event.action === "watching") {
+        return { ...current, supervisor }
+      }
+      return logged(
+        { ...current, supervisor },
+        {
+          at,
+          source: "judge",
+          who: "supervisor",
+          what: `${event.lane} · ${event.action}${event.action === "retried" ? ` with ${event.tasks} task(s)` : ""} · ${event.note}`
+        }
+      )
     }
     case "StoryJudged": {
       const verdict: TreeVerdict = {
@@ -1143,7 +1202,27 @@ const railOf = (state: TreeState): Array<Line> =>
     [],
     counter("reviews", state.judge.reviews),
     counter("verdicts", state.judge.verdicts),
-    ...(state.judge.borrowed === 0 ? [] : [counter("borrowed", state.judge.borrowed)])
+    ...(state.judge.borrowed === 0 ? [] : [counter("borrowed", state.judge.borrowed)]),
+    ...(state.supervisor === undefined
+      ? []
+      : [
+          [],
+          centre([span("SUPERVISOR", "bold")], railWidth - 4),
+          [
+            span(
+              state.supervisor.last === undefined
+                ? "» watching"
+                : `» ${state.supervisor.last.action} ${state.supervisor.last.lane}`,
+              "judge"
+            )
+          ],
+          [
+            span(
+              `${"retries".padEnd(15)}${`${state.supervisor.spent}/${state.supervisor.budget ?? "?"}`.padStart(5)}`
+            )
+          ],
+          counter("advice", state.supervisor.advised)
+        ])
   ])
 
 /** Work under way as a card names it: the command itself, the call, the wait. */

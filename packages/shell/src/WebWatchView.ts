@@ -321,6 +321,7 @@ export const frameOf = (
       verdicts: state.judge.verdicts,
       borrowed: state.judge.borrowed
     },
+    ...(state.supervisor === undefined ? {} : { supervisor: state.supervisor }),
     verdicts: fold.verdicts,
     merged: stories.filter((story) => story.merged).length,
     roster: state.executors.map((name) => executorOf(state, name)),

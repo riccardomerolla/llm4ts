@@ -1,0 +1,146 @@
+// @internal: the epic-stories supervisor seat, for EpicStories
+/**
+ * The supervisor of an epic-stories run (ADR 0063), as a read-only seat: it
+ * is shown a failed story against the whole epic and answers with tasks and
+ * advice for one retry, or a note for a review that is not converging.
+ */
+import * as Effect from "effect/Effect"
+import type { LlmServiceShape } from "@llm4ts/core/LlmService"
+import type { JsonSchema } from "@llm4ts/core/Models"
+import type { FlowEventsShape } from "@llm4ts/flow/FlowEvents"
+import {
+  SupervisorPlan,
+  type StorySupervisorShape,
+  type SupervisedFailure,
+  type SupervisedStall
+} from "@llm4ts/flow/Stories"
+import { dependenciesOf, type StoryPlan } from "@llm4ts/flow/StoryPlan"
+import { structuredAndPublish } from "@llm4ts/flow/Usage"
+
+export const supervisorPlanJsonSchema: JsonSchema = {
+  type: "object",
+  properties: {
+    diagnosis: { type: "string" },
+    tasks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { title: { type: "string" }, description: { type: "string" } },
+        required: ["title", "description"]
+      }
+    },
+    advice: { type: "string" },
+    needsPerson: { type: "string" }
+  },
+  required: ["diagnosis", "tasks", "advice"]
+}
+
+const epicLines = (failure: SupervisedFailure): ReadonlyArray<string> =>
+  failure.epic.map(
+    (story) =>
+      `- ${story.id} (${story.status})${story.id === failure.story.id ? " ← this story" : ""}${
+        story.reason === undefined ? "" : `: ${story.reason.split("\n")[0] ?? ""}`
+      }`
+  )
+
+/** What the supervisor is asked about a failed story. */
+export const supervisorFailurePrompt = (failure: SupervisedFailure, plan: StoryPlan): string => {
+  const story = failure.story
+  const dependencies = dependenciesOf(plan, story.id).flatMap((id) => {
+    const dependency = plan.story(id)
+    return dependency === undefined
+      ? []
+      : [`- ${id} provides: ${dependency.provides.join("; ") || "(nothing declared)"}`]
+  })
+  return [
+    "You supervise a team of coding agents implementing an epic as parallel stories. Each agent",
+    "sees only its own story. You see all of them. One story has just failed after its own",
+    "review rounds and rescue. Decide whether one more attempt can succeed, and if so what the",
+    "coder must do differently.",
+    "",
+    "Rules:",
+    "- Answer with tasks for the story's own plan and advice for its coder. Each task is one",
+    "  small, checkable change inside the story's owned paths, described by its outcome.",
+    "- Use what the story's coder could not see: what other stories provide, what failed the",
+    "  same way elsewhere, what the findings keep repeating.",
+    "- You cannot change the story plan, another story's files, a test frozen by the red phase,",
+    "  or a review rule. If the story can only succeed by changing one of those, give no tasks",
+    "  and say in `needsPerson` what a person has to decide.",
+    "- If another attempt would repeat the same failure, give no tasks. A wasted retry costs",
+    "  more than a failed story.",
+    "",
+    `Story ${story.id}: ${story.title}`,
+    story.description.trim(),
+    ...(story.acceptance.length === 0
+      ? []
+      : ["Done when:", ...story.acceptance.map((line) => `- ${line}`)]),
+    `Owned paths: ${story.owned.join(", ")}`,
+    ...(dependencies.length === 0 ? [] : ["Depends on:", ...dependencies]),
+    "",
+    `It failed${failure.kind === undefined ? "" : ` (${failure.kind})`}: ${failure.reason}`,
+    "",
+    "The epic's stories now:",
+    ...epicLines(failure),
+    "",
+    "The story's findings log (most recent last):",
+    failure.findings.trim().length === 0 ? "(empty)" : failure.findings,
+    "",
+    "Respond only with JSON:",
+    '{"diagnosis":"...","tasks":[{"title":"...","description":"..."}],"advice":"...","needsPerson":"..."}'
+  ].join("\n")
+}
+
+/** What the supervisor is asked about a review that is not converging. */
+export const supervisorStallPrompt = (stall: SupervisedStall, plan: StoryPlan): string =>
+  [
+    "You supervise a team of coding agents implementing an epic as parallel stories. One story's",
+    `review left as many findings after round ${stall.round} as the round before: its coder is not`,
+    "closing them. In at most five sentences, tell the coder what to do differently in the next",
+    "fix turn: which finding to settle first, what the findings have in common, what another",
+    "story already provides. Do not restate the findings.",
+    "",
+    `Story ${stall.story.id}: ${stall.story.title}`,
+    stall.story.description.trim(),
+    `Owned paths: ${stall.story.owned.join(", ")}`,
+    "",
+    "The epic's other stories:",
+    ...plan.stories
+      .filter((other) => other.id !== stall.story.id)
+      .map(
+        (other) => `- ${other.id}: provides ${other.provides.join("; ") || "(nothing declared)"}`
+      ),
+    "",
+    "Findings still open:",
+    stall.findings
+  ].join("\n")
+
+/** The supervisor over one unit's plan, asked through a read-only seat. */
+export const storySupervisor = (deps: {
+  readonly seat: LlmServiceShape
+  readonly events: FlowEventsShape
+  readonly plan: StoryPlan
+}): StorySupervisorShape => ({
+  onFailure: (failure) =>
+    structuredAndPublish(
+      deps.seat,
+      deps.events,
+      supervisorFailurePrompt(failure, deps.plan),
+      SupervisorPlan,
+      supervisorPlanJsonSchema
+    ),
+  onStalledReview: (stall) =>
+    Effect.map(
+      structuredAndPublish(
+        deps.seat,
+        deps.events,
+        [
+          supervisorStallPrompt(stall, deps.plan),
+          "",
+          'Respond only with JSON: {"diagnosis":"","tasks":[],"advice":"<your note>"}'
+        ].join("\n"),
+        SupervisorPlan,
+        supervisorPlanJsonSchema
+      ),
+      (answer) => (answer.advice.trim().length === 0 ? undefined : answer.advice)
+    )
+})

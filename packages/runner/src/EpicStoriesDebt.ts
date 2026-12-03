@@ -190,6 +190,8 @@ export interface StoriesFlags {
   readonly testFirst: boolean
   /** The rescue (ADR 0054): on unless `--no-rescue` or LLM4TS_RESCUE=off. */
   readonly rescue: boolean
+  /** The supervisor (ADR 0063): on unless `--no-supervisor` or LLM4TS_SUPERVISOR=off. */
+  readonly supervisor: boolean
   /** LLM4TS_TEST_REPORT or LLM4TS_TEST_ONE: per-criterion proof for the red phase. */
   readonly testEvidence: EvidenceSource | undefined
   /** Everything else, for the spine's own flags (`--harden` becomes `--refine`). */
@@ -215,13 +217,22 @@ export const parseStoriesFlags = (
       !deferTests &&
       !harden
     const rescue = !argv.includes("--no-rescue") && settingValue("LLM4TS_RESCUE", environment)
-    const ours = new Set(["--defer-tests", "--harden", "--no-test-first", "--no-rescue"])
+    const supervisor =
+      !argv.includes("--no-supervisor") && settingValue("LLM4TS_SUPERVISOR", environment)
+    const ours = new Set([
+      "--defer-tests",
+      "--harden",
+      "--no-test-first",
+      "--no-rescue",
+      "--no-supervisor"
+    ])
     const rest = argv.filter((arg) => !ours.has(arg))
     return {
       deferTests,
       harden,
       testFirst,
       rescue,
+      supervisor,
       testEvidence: evidenceSourceFromEnvironment(environment),
       argv: harden ? ["--refine", ...rest] : rest
     }
@@ -245,5 +256,11 @@ export const epicStoriesOptions = (flags: StoriesFlags): EpicStoriesOptions => {
           storyJudge: rubricStoryJudge,
           ...(flags.testFirst ? { stories: storiesTestFirst(flags.testEvidence) } : {})
         }
-  return flags.rescue ? { ...policy, rescue: true } : policy
+  return flags.rescue || flags.supervisor
+    ? {
+        ...policy,
+        ...(flags.rescue ? { rescue: true } : {}),
+        ...(flags.supervisor ? { supervisor: true } : {})
+      }
+    : policy
 }

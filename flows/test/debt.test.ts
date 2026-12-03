@@ -147,6 +147,7 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
         harden: false,
         testFirst: false,
         rescue: true,
+        supervisor: true,
         testEvidence: undefined,
         argv: ["--epic", "e"]
       })
@@ -162,6 +163,7 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
         harden: true,
         testFirst: false,
         rescue: true,
+        supervisor: true,
         testEvidence: undefined,
         argv: ["--refine", "--epic", "e"]
       })
@@ -178,7 +180,13 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
   )
 
   it("each flag picks its policy", () => {
-    const off = { testFirst: false, rescue: false, testEvidence: undefined, argv: [] }
+    const off = {
+      testFirst: false,
+      rescue: false,
+      supervisor: false,
+      testEvidence: undefined,
+      argv: []
+    }
     const plain = epicStoriesOptions({ deferTests: false, harden: false, ...off })
     assert.strictEqual(plain.storyJudge, rubricStoryJudge)
     assert.isUndefined(plain.afterUnit)
@@ -235,6 +243,7 @@ describe("epic-stories test-first (ADR 0053)", () => {
       harden: false,
       testFirst: true,
       rescue: false,
+      supervisor: false,
       testEvidence: undefined,
       argv: []
     })
@@ -256,7 +265,13 @@ describe("epic-stories rescue (ADR 0054)", () => {
   )
 
   it("rides on every policy", () => {
-    const flags = { testFirst: false, rescue: true, testEvidence: undefined, argv: [] }
+    const flags = {
+      testFirst: false,
+      rescue: true,
+      supervisor: false,
+      testEvidence: undefined,
+      argv: []
+    }
     for (const [deferTests, harden] of [
       [false, false],
       [true, false],
@@ -265,7 +280,13 @@ describe("epic-stories rescue (ADR 0054)", () => {
       assert.isTrue(epicStoriesOptions({ ...flags, deferTests, harden }).rescue)
     }
     assert.isUndefined(
-      epicStoriesOptions({ ...flags, rescue: false, deferTests: false, harden: false }).rescue
+      epicStoriesOptions({
+        ...flags,
+        rescue: false,
+        supervisor: false,
+        deferTests: false,
+        harden: false
+      }).rescue
     )
   })
 })

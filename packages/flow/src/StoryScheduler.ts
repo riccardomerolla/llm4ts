@@ -6,6 +6,13 @@
  * holds the dependents of a failed story, and stops launching on an outage
  * or a halt. Returns every story's outcome.
  */
+import {
+  supervisedRetriesPerRun,
+  supervisedRetriesPerStory,
+  type EpicStanding,
+  type StorySupervisorShape,
+  type SupervisorPlan
+} from "./StorySupervisor.ts"
 import type { StoryPlan } from "./StoryPlan.ts"
 import type { BoardSyncShape } from "./BoardSync.ts"
 import * as Effect from "effect/Effect"
@@ -16,7 +23,7 @@ import * as Queue from "effect/Queue"
 import * as Ref from "effect/Ref"
 import type { FlowContextShape } from "./FlowContext.ts"
 import { describeFlowError, StoryFailed, storyFailureReason, type FlowError } from "./FlowError.ts"
-import { Info, type FlowEventsShape } from "./FlowEvents.ts"
+import { Info, type FlowEventsShape, SupervisorActed } from "./FlowEvents.ts"
 import { ControlApplied, ControlRefused } from "./FlowEvents.ts"
 import { decideControl, waitingFor } from "./Control.ts"
 import { dependentsOf, readyStories, type Story } from "./StoryPlan.ts"
@@ -42,12 +49,19 @@ export interface StorySchedulerDeps {
   readonly laneOf: (story: Story) => FlowEventsShape
   /** One story from worktree to merge; never fails, its outcome says how it ended. */
   readonly attempt: (story: Story) => Effect.Effect<Completion>
+  /** The epic's supervisor (ADR 0063), when the caller provided one. */
+  readonly supervisor: StorySupervisorShape | undefined
+  /** The tail of a story's findings log, for the supervisor. */
+  readonly findingsOf: (story: Story) => Effect.Effect<string, FlowError>
+  /** Puts the supervisor's tasks on the story's plan; false when the story has no plan to add to. */
+  readonly supervise: (story: Story, plan: SupervisorPlan) => Effect.Effect<boolean, FlowError>
 }
 
 export const scheduleStories = Effect.fnUntraced(function* (
   deps: StorySchedulerDeps
 ): Effect.fn.Return<ReadonlyArray<StoryOutcome>, FlowError> {
   const { plan, options, context, events, board, concurrency, laneOf, attempt } = deps
+  const { supervisor, findingsOf, supervise } = deps
   const outcomes = yield* Ref.make<ReadonlyArray<StoryOutcome>>([])
   const running = yield* Ref.make<ReadonlySet<string>>(new Set())
   const completions = yield* Queue.unbounded<Completion>()
@@ -93,6 +107,119 @@ export const scheduleStories = Effect.fnUntraced(function* (
   let halted: string | undefined
   /** The last launch summary said, so a picture is told once, when it changes. */
   let toldLaunch: string | undefined
+  /** Supervised retries spent, per story and in all (ADR 0063). */
+  const supervised = new Map<string, number>()
+  const supervisedBudget = supervisedRetriesPerRun(plan.stories.length)
+  let supervisedSpent = 0
+
+  if (supervisor !== undefined) {
+    // Said once, so a view shows the seat and its budget before anything fails.
+    yield* events.publish(
+      SupervisorActed.make({
+        lane: "",
+        action: "watching",
+        note: "",
+        tasks: 0,
+        spent: 0,
+        budget: supervisedBudget
+      })
+    )
+  }
+
+  /** Where every story stands, as the supervisor is shown it. */
+  const standing = Effect.gen(function* () {
+    const known = yield* Ref.get(outcomes)
+    const live = yield* Ref.get(running)
+    return plan.stories.map((story): EpicStanding => {
+      const outcome = known.find((candidate) => candidate.id === story.id)
+      return {
+        id: story.id,
+        title: story.title,
+        status: outcome?.status ?? (live.has(story.id) ? "running" : "planned"),
+        ...(outcome?.reason === undefined ? {} : { reason: outcome.reason })
+      }
+    })
+  })
+
+  /**
+   * A failed story, shown to the supervisor (ADR 0063). `retried` when its
+   * tasks went on the story's plan and the story is ready again; otherwise
+   * what the supervisor said, for the story's recorded reason.
+   */
+  const superviseFailure = (
+    completion: Completion
+  ): Effect.Effect<{ readonly retried: boolean; readonly note?: string }, FlowError> =>
+    Effect.gen(function* () {
+      const story = completion.story
+      const spent = supervised.get(story.id) ?? 0
+      if (
+        supervisor === undefined ||
+        spent >= supervisedRetriesPerStory ||
+        supervisedSpent >= supervisedBudget
+      ) {
+        return { retried: false }
+      }
+      const lane = laneOf(story)
+      const decided = yield* supervisor
+        .onFailure({
+          story,
+          reason: completion.outcome.reason ?? "failed",
+          kind: completion.outcome.failure,
+          findings: yield* findingsOf(story),
+          epic: yield* standing
+        })
+        .pipe(
+          // A supervisor that cannot answer leaves the story as it failed.
+          Effect.catch((error) =>
+            Effect.as(
+              lane.publish(
+                Info.make({
+                  message: `story ${story.id}: the supervisor could not read the failure (${describeFlowError(error)})`
+                })
+              ),
+              undefined
+            )
+          )
+        )
+      if (decided === undefined) {
+        return { retried: false }
+      }
+      const person =
+        decided.needsPerson === undefined ? "" : `; needs a person: ${decided.needsPerson.trim()}`
+      const note = `${decided.diagnosis.trim()}${person}`
+      const acted = {
+        lane: story.id,
+        note: decided.diagnosis.trim(),
+        budget: supervisedBudget,
+        ...(decided.needsPerson === undefined ? {} : { needsPerson: decided.needsPerson.trim() })
+      }
+      if (decided.tasks.length === 0 || !(yield* supervise(story, decided))) {
+        yield* lane.publish(
+          SupervisorActed.make({ ...acted, action: "declined", tasks: 0, spent: supervisedSpent })
+        )
+        yield* lane.publish(
+          Info.make({ message: `story ${story.id}: supervisor — ${note}; not retried` })
+        )
+        return { retried: false, note }
+      }
+      supervised.set(story.id, spent + 1)
+      supervisedSpent += 1
+      yield* lane.publish(
+        SupervisorActed.make({
+          ...acted,
+          action: "retried",
+          tasks: decided.tasks.length,
+          spent: supervisedSpent
+        })
+      )
+      yield* lane.publish(
+        Info.make({
+          message: `story ${story.id}: supervisor — ${note}; retrying with ${decided.tasks.length} task(s)`
+        })
+      )
+      return { retried: true }
+    })
+
   /** Stories retried once after the serving engine recovered. */
   const recovered = new Set<string>()
   /** The fiber of each running story, so a skip can interrupt it. */
@@ -337,8 +464,27 @@ export const scheduleStories = Effect.fnUntraced(function* (
         if (completion.interruption === "halt" && halted === undefined) {
           halted = reason
         }
-        yield* record(completion.outcome)
-        const outcome = completion.outcome
+        // A story that failed on its own, with the run still going, goes to
+        // the supervisor before it is recorded (ADR 0063).
+        const overseen =
+          completion.outcome.status === "failed" &&
+          completion.interruption === undefined &&
+          halted === undefined &&
+          options.failFast !== true
+            ? yield* superviseFailure(completion)
+            : { retried: false }
+        if (overseen.retried) {
+          // Not recorded: the story is ready again and relaunches.
+          continue
+        }
+        const outcome =
+          overseen.note === undefined
+            ? completion.outcome
+            : StoryOutcome.make({
+                ...completion.outcome,
+                reason: `${completion.outcome.reason ?? "failed"}\nsupervisor: ${overseen.note}`
+              })
+        yield* record(outcome)
         if (outcome.status === "done") {
           yield* board.complete(outcome.id, {
             ...(outcome.branch === undefined ? {} : { branch: outcome.branch }),

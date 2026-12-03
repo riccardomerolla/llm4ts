@@ -117,6 +117,15 @@ export const eventPresentation: {
       lane: event.lane
     })
   },
+  // The story's lane already says what the supervisor did, in words.
+  SupervisorActed: {
+    line: "never",
+    kind: "a supervisor decision",
+    digest: (event) => ({
+      text: `supervisor ${event.action} ${event.lane}: ${event.note}`,
+      lane: event.lane
+    })
+  },
   RoundtableTurn: { line: "never", kind: "a roundtable turn" },
   BriefReported: { line: "never", kind: "a brief report" },
   Timed: {

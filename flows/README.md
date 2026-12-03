@@ -375,6 +375,22 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   code, only the correctness lens reads it, and only a Critical finding
   sends it back for another round. Its gates are the same as any story's.
   The planner sets the field; add or remove it in `plan.md` to correct it.
+- Stories are small by default (ADR 0063): the planner writes one or two
+  acceptance criteria per story, one file and its test or one behaviour
+  each, and splits anything larger into stories that depend on each other.
+  `--story-size normal` (or `LLM4TS_STORY_SIZE=normal`) allows up to six
+  criteria per story, for a strong coder. The size takes effect when the
+  plan is written. A story over its size is sent back to the planner once,
+  then named for you to split in `plan.md`.
+- A supervisor watches the whole epic (ADR 0063; `--no-supervisor` or
+  `LLM4TS_SUPERVISOR=off` turns it off). When a story fails, it reads the
+  story's findings against the epic's state, adds `Supervisor n` tasks and
+  advice to the story's plan, and the story is retried once before its
+  dependents are put on hold. When a review round leaves as many findings
+  as the one before, its note opens the next fix turn. It adds tasks and
+  advice only: it never changes the story plan, a frozen test or a rule,
+  and when a story needs one of those it says what you have to decide, on
+  the story's failure reason.
 - `--review-rounds <n>` (or `--judge-rounds`, or `LLM4TS_JUDGE_ROUNDS`; the
   flag wins; default 3) bounds the story review. With `--review-at task` it
   keeps its old meaning: judge attempts per story (default 2), each but the

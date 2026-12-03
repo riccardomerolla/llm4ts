@@ -248,6 +248,7 @@ describe("epic-mvp plan", () => {
         guidance: "",
         brief: undefined,
         orientation: undefined,
+        storySize: "normal",
         files: memory.store,
         stateDir: "/s"
       })

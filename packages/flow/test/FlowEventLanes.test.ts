@@ -36,6 +36,7 @@ import {
   StageStarted,
   StoryJudged,
   StoryStatusChanged,
+  SupervisorActed,
   TaskCompleted,
   TaskStarted,
   TasksPlanned,
@@ -238,6 +239,9 @@ const cases: {
   StoryJudged: {
     event: StoryJudged.make({ lane: "list", round: 1, cleared: true, issues: 0, dimensions: [] })
   },
+  SupervisorActed: {
+    event: SupervisorActed.make({ lane: "list", action: "retried", note: "n", tasks: 1 })
+  },
   RoundtableTurn: {
     event: RoundtableTurn.make({
       lane: "Cloud Architect",
@@ -405,8 +409,8 @@ const through = (lane: Lane, event: FlowEvent): Effect.Effect<FlowEvent | undefi
 const allCases = Object.values(cases)
 
 describe("withLane stamps each event as the stamped switch did", () => {
-  it("covers the fourteen events it stamps and leaves the other twenty-one alone", () => {
-    assert.strictEqual(allCases.length, 35)
+  it("covers the fourteen events it stamps and leaves the other twenty-two alone", () => {
+    assert.strictEqual(allCases.length, 36)
     assert.strictEqual(allCases.filter((entry) => entry.stamped !== undefined).length, 14)
   })
 
@@ -628,7 +632,8 @@ describe("laneOf", () => {
       "Parked",
       "ReviewFindingDemoted",
       "RoundtableTurn",
-      "StoryJudged"
+      "StoryJudged",
+      "SupervisorActed"
     ])
     assert.strictEqual(by("none").length, 14)
   })

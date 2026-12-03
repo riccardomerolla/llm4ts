@@ -126,6 +126,24 @@ export const WebFrame = Schema.Struct({
     verdicts: Schema.Number,
     borrowed: Schema.Number
   }),
+  /** The epic's supervisor (ADR 0063); absent when the run has none. */
+  supervisor: Schema.optional(
+    Schema.Struct({
+      retried: Schema.Number,
+      declined: Schema.Number,
+      advised: Schema.Number,
+      spent: Schema.Number,
+      budget: Schema.optional(Schema.Number),
+      last: Schema.optional(
+        Schema.Struct({
+          lane: Schema.String,
+          action: Schema.Literals(["retried", "declined", "advised"]),
+          note: Schema.String,
+          needsPerson: Schema.optional(Schema.String)
+        })
+      )
+    })
+  ),
   verdicts: Schema.Array(WebVerdict),
   merged: Schema.Number,
   roster: Schema.Array(WebExecutor),

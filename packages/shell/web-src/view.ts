@@ -377,6 +377,40 @@ export const makeView = (root: HTMLElement, options: ViewOptions): FrameView => 
       "",
       animate
     )
+    // The supervisor sits under the orchestrator: it watches every story (ADR 0063).
+    const supervisor = frame.supervisor
+    const sv = { x: X.orch, y: oy + 118 }
+    if (supervisor !== undefined) {
+      const acted = supervisor.last
+      setNode(
+        "supervisor",
+        sv.x,
+        sv.y,
+        acted === undefined
+          ? "waiting"
+          : acted.action === "declined"
+            ? "issues"
+            : acted.action === "retried" &&
+                stories.some((story) => story.id === acted.lane && story.status === "running")
+              ? "running"
+              : "done",
+        {
+          name: "supervisor",
+          sub: acted === undefined ? "watching" : `${acted.action} ${acted.lane}`,
+          time: `retries ${supervisor.spent}/${supervisor.budget ?? "?"}`
+        },
+        acted === undefined
+          ? ""
+          : acted.action === "declined"
+            ? acted.needsPerson !== undefined
+              ? "needs you"
+              : "no retry"
+            : acted.action === "retried"
+              ? "retried"
+              : "advised",
+        animate
+      )
+    }
     const verdict = frame.verdicts.at(-1)
     setNode(
       "jmt",
@@ -412,6 +446,14 @@ export const makeView = (root: HTMLElement, options: ViewOptions): FrameView => 
     // edges + token flow
     const oc = [X.orch + NW - 10, oy + 28] as const
     let html = ""
+    if (supervisor?.last !== undefined) {
+      // A dashed line to the story it acted on last.
+      const acted = supervisor.last
+      const at = stories.findIndex((story) => story.id === acted.lane)
+      if (at >= 0) {
+        html += `<path class="edge pending" d="${curve(sv.x + NW - 20, sv.y + 28, X.story - 8, sy(at) + 28)}"/>`
+      }
+    }
     stories.forEach((story, i) => {
       const state = nodeState(story.status)
       const y = sy(i) + 28
@@ -785,6 +827,27 @@ const roundHtml = (v: WebVerdict, i: number): string => `
         ${v.dimensions.map((d) => `<div class="score ${d.score < d.max ? "part" : ""}"><span>${esc(d.id)}</span><span class="bar"><i data-pct="${d.max > 0 ? (100 * d.score) / d.max : 0}"></i></span><span class="v">${d.score}/${d.max}</span></div>`).join("")}
       </div>`
 
+/** The supervisor's state under the judge's rounds (ADR 0063); nothing when the run has none. */
+const supervisorHtml = (frame: WebFrame): string => {
+  const supervisor = frame.supervisor
+  if (supervisor === undefined) {
+    return ""
+  }
+  const acted = supervisor.last
+  return `
+        <div class="card-title">SUPERVISOR</div>
+        <div class="kv"><span>retries</span><span>${supervisor.spent}/${supervisor.budget ?? "?"}</span></div>
+        <div class="kv"><span>declined</span><span>${supervisor.declined}</span></div>
+        <div class="kv"><span>advice</span><span>${supervisor.advised}</span></div>
+        ${
+          acted === undefined
+            ? `<div class="empty">watching: nothing has failed or stalled</div>`
+            : `<div class="kv"><span>${esc(acted.action)}</span><span class="v-judge">» ${esc(acted.lane)}</span></div>
+        <div class="empty">${esc(acted.note)}</div>
+        ${acted.needsPerson === undefined ? "" : `<div class="kv"><span>needs you</span><span>${esc(acted.needsPerson)}</span></div>`}`
+        }`
+}
+
 const renderJudge = (root: HTMLElement, frame: WebFrame): void => {
   const judge = frame.judge
   const seat =
@@ -802,6 +865,7 @@ const renderJudge = (root: HTMLElement, frame: WebFrame): void => {
       <div class="body">
         ${latest !== undefined ? `<div class="kv"><span>verdict</span><span class="v-judge">» ${esc(latest.lane)} r${latest.round}: ${latest.cleared ? "cleared" : issues(latest.issues)}</span></div>` : ""}
         ${rounds.length > 0 ? rounds.map(roundHtml).join("") : `<div class="empty">no judgment yet</div>`}
+        ${supervisorHtml(frame)}
       </div>`
   )
   if (card !== undefined) {

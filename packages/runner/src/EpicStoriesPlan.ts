@@ -66,11 +66,36 @@ export const storyPlanJsonSchema: JsonSchema = {
 }
 
 /** The generator's hard constraints — the perimeter rules the executor will enforce. */
+/** How big the planner makes a story (ADR 0063): `small` for a coder that struggles with more. */
+export type StorySize = "small" | "normal"
+
+/** The most acceptance criteria a story of each size carries. */
+export const maxAcceptance: Readonly<Record<StorySize, number>> = { small: 2, normal: 6 }
+
+/** What the planner is told about size beyond the standing rules; nothing for `normal`. */
+export const storySizeRules = (size: StorySize): ReadonlyArray<string> =>
+  size === "normal"
+    ? []
+    : [
+        "- SMALL stories: the coder that will implement them handles one small change well and a",
+        "  large one badly. Every story has ONE or TWO acceptance criteria and changes one file",
+        "  and its test, or one behaviour. Split anything larger into stories that depend on each",
+        "  other, even when that makes many stories: ten small stories that each pass are worth",
+        "  more than three that do not. Keep every other rule; a small story still stands alone."
+      ]
+
+/** Stories with more acceptance criteria than their size allows. */
+export const oversizedStories = (plan: StoryPlan, size: StorySize): ReadonlyArray<string> =>
+  plan.stories
+    .filter((story) => story.acceptance.length > maxAcceptance[size])
+    .map((story) => story.id)
+
 export const storyPlanInstructions = (
   epicId: string,
   guidance: string,
   /** The repository digest (`orientationOf`): the paths the planner may name. */
-  orientation?: string
+  orientation?: string,
+  size: StorySize = "normal"
 ): string =>
   [
     "You are the orchestrator of a parallel implementation. Split the epic below into stories",
@@ -86,7 +111,7 @@ export const storyPlanInstructions = (
     "  before touching anything — the exemplar feature to imitate, the contract the story extends,",
     "  the kit component to reuse. Name them from the repository layout below; a path that does",
     "  not exist there is dropped.",
-    "- `acceptance`: two to six observable outcomes that make the story done, each checkable from",
+    `- \`acceptance\`: ${size === "small" ? "one or two" : "two to six"} observable outcomes that make the story done, each checkable from`,
     "  the diff by a reviewer who will not run the app (a route that answers, a screen that shows",
     "  X, a test file beside the feature that covers Y). The coder plans its tasks against them",
     "  and the judge scores against them.",
@@ -111,6 +136,7 @@ export const storyPlanInstructions = (
     "- Exactly ONE story owns the composition point (`src/App.tsx`): the fan-in that depends on",
     "  every screen story and wires them in.",
     "- A story fits one agent session: one screen, one contract, or one component.",
+    ...storySizeRules(size),
     "- Every story OWNS the test files it must write (the judge asks for tests): list them",
     "  in `owned` explicitly — a story cannot add a test outside its owned paths.",
     "- No story only writes tests: each story writes the tests of its own behaviour, and the",
@@ -142,34 +168,55 @@ export const generateStoryPlan = (
   /** An approved epic brief (`epic-design`): what the planner reads in place of the sentence. */
   brief?: string,
   /** The repository digest (`orientationFor`), so stories can name real paths. */
-  orientation?: string
+  orientation?: string,
+  size: StorySize = "normal"
 ): Effect.Effect<StoryPlan, FlowLlmError> =>
   Effect.gen(function* () {
-    const prompt = `${storyPlanInstructions(epicId, guidance, orientation)}\n\nEpic:\n${brief ?? epic}`
+    const prompt = `${storyPlanInstructions(epicId, guidance, orientation, size)}\n\nEpic:\n${brief ?? epic}`
     const ask = (text: string) =>
       structuredAndPublish(reasoning, events, text, StoryPlan, storyPlanJsonSchema).pipe(
         // The id and the epic text are ours, whatever the model echoed back.
         Effect.map((plan) => StoryPlan.make({ ...plan, epicId, epic }))
       )
+    /** What a plan has to change, as the planner is told it; empty when nothing. */
+    const objections = (plan: StoryPlan): ReadonlyArray<string> => {
+      const testOnly = testOnlyStories(plan)
+      const oversized = oversizedStories(plan, size)
+      return [
+        ...(testOnly.length === 0
+          ? []
+          : [
+              `Your previous plan had stories that only write tests: ${testOnly.join(", ")}.`,
+              "Plan again: move each test into the story whose behaviour it covers."
+            ]),
+        ...(oversized.length === 0
+          ? []
+          : [
+              `Your previous plan had stories with more than ${maxAcceptance[size]} acceptance criteria: ${oversized.join(", ")}.`,
+              "Plan again: split each into smaller stories that depend on each other."
+            ])
+      ]
+    }
     const first = yield* ask(prompt)
-    const testOnly = testOnlyStories(first)
-    if (testOnly.length === 0) {
+    const asked = objections(first)
+    if (asked.length === 0) {
       return first
     }
-    // Asked once more; a plan that keeps one is the operator's to edit (ADR 0053).
-    const second = yield* ask(
-      [
-        prompt,
-        "",
-        `Your previous plan had stories that only write tests: ${testOnly.join(", ")}.`,
-        "Plan again: move each test into the story whose behaviour it covers."
-      ].join("\n")
-    )
+    // Asked once more; a plan that keeps a problem is the operator's to edit (ADR 0053).
+    const second = yield* ask([prompt, "", ...asked].join("\n"))
     const still = testOnlyStories(second)
     if (still.length > 0) {
       yield* events.publish(
         Info.make({
           message: `story plan: ${still.join(", ")} only write tests; move them into the stories they cover before running (edit plan.md)`
+        })
+      )
+    }
+    const large = oversizedStories(second, size)
+    if (large.length > 0) {
+      yield* events.publish(
+        Info.make({
+          message: `story plan: ${large.join(", ")} carry more than ${maxAcceptance[size]} acceptance criteria; split them before running (edit plan.md)`
         })
       )
     }

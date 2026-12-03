@@ -72,7 +72,8 @@ const program = Effect.gen(function* () {
   //                         story review and judge (--review-rounds) → rescue →
   //                         merge into the epic branch, the epic gates on the result.
   //                       A story marked `kind: "foundation"` skips the red tests and is
-  //                       reviewed lightly (ADR 0061). A failed story holds its dependents.
+  //                       reviewed lightly (ADR 0061). A failed story goes to the supervisor
+  //                       for one retry (ADR 0063); still failed, it holds its dependents.
   //   4. report           report.md and the board; with --defer-findings, what was
   //                       deferred is planned and run as one refine round.
   //
@@ -81,6 +82,9 @@ const program = Effect.gen(function* () {
     ...bar,
     // The judge's agent takes the coder's seat for one turn before a story fails (ADR 0054).
     rescue: flags.rescue,
+    // A supervisor reads a failed story against the whole epic, adds tasks and
+    // advice to its plan and retries it once (ADR 0063).
+    supervisor: flags.supervisor,
     argv: flags.argv,
     environment: process.env,
     // Built-in kits are looked for from this flow's folder.

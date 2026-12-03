@@ -353,6 +353,20 @@ export const settings = {
     fallback: fallback.value(false, "off"),
     doc: "Records the judge's tests score as debt instead of failing the story; --defer-tests sets it too."
   }),
+  LLM4TS_STORY_SIZE: setting({
+    group: "review",
+    scope: "project",
+    value: Value.oneOf(["small", "normal"]),
+    fallback: fallback.value("small", "small"),
+    doc: "How big the epic-stories planner makes a story: small asks for one or two acceptance criteria per story, which a weaker coder passes far more often; normal allows up to six. --story-size sets it too."
+  }),
+  LLM4TS_SUPERVISOR: setting({
+    group: "review",
+    scope: "project",
+    value: Value.toggle,
+    fallback: fallback.value(true, "on"),
+    doc: "epic-stories has a supervisor read a failed story against the whole epic, add tasks and advice to its plan and retry it once, and advise a review that is not converging; off (or --no-supervisor) leaves a failed story failed."
+  }),
   LLM4TS_RESCUE: setting({
     group: "review",
     scope: "project",

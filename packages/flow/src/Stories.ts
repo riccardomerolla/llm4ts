@@ -7,15 +7,17 @@
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
-import type { TokenUsage } from "@llm4ts/core/Models"
+import * as Option from "effect/Option"
+import { ReviewIssue, ReviewResult } from "./ReviewModel.ts"
+import { makePlanStore, loadVersioned, saveVersioned } from "./Persistence.ts"
+import { type TokenUsage } from "@llm4ts/core/Models"
 import { BoardItem, eventedBoard } from "./BoardSync.ts"
-import type { FlowContextShape } from "./FlowContext.ts"
+import { type FlowContextShape } from "./FlowContext.ts"
 import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
 import { Info } from "./FlowEvents.ts"
 import { enforcePerimeter } from "./Perimeter.ts"
-import { loadVersioned, saveVersioned } from "./Persistence.ts"
 import { stage } from "./PlanExecution.ts"
-import type { ReviewResult } from "./Review.ts"
+import { type ReviewResult as ReviewResultType } from "./Review.ts"
 import { makeEvidenceCheck, runStoryTasks } from "./StoryTasks.ts"
 import { scheduleStories } from "./StoryScheduler.ts"
 import { makeStoryWorkspace } from "./StoryWorkspace.ts"
@@ -23,12 +25,10 @@ import { makeStoryIntegration } from "./StoryIntegration.ts"
 import { makeStoryGates } from "./StoryGates.ts"
 import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
 import { resolveStoryServices, type StoriesInput } from "./StoryServices.ts"
-import { reviewStoryBranch } from "./StoryReview.ts"
-import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
-import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
-import { isOutageMessage } from "./TransientRetry.ts"
-import { attr } from "./Spans.ts"
+import { StorySupervisor, supervisorTasks } from "./StorySupervisor.ts"
+import { Plan, Task } from "./Plan.ts"
 import {
+  reviewStatePath,
   StoryTuning,
   withTuning,
   StoryStateVersion,
@@ -39,13 +39,17 @@ import {
   renderEpicReport,
   storyPrompt,
   deferredPath,
-  reviewStatePath,
   join,
   issueLines,
   failed,
   type Interruption,
   type Completion
 } from "./StoriesModel.ts"
+import { reviewStoryBranch } from "./StoryReview.ts"
+import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
+import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
+import { isOutageMessage } from "./TransientRetry.ts"
+import { attr } from "./Spans.ts"
 
 export {
   StoryGateRunner,
@@ -60,6 +64,21 @@ export {
   StoryWorktreeSetupLive
 } from "./StoryServices.ts"
 export type { StoriesInput } from "./StoryServices.ts"
+export {
+  StorySupervisor,
+  StorySupervisorLive,
+  SupervisorPlan,
+  SupervisorTask,
+  supervisedRetriesPerRun,
+  supervisedRetriesPerStory,
+  supervisorTasks
+} from "./StorySupervisor.ts"
+export type {
+  EpicStanding,
+  StorySupervisorShape,
+  SupervisedFailure,
+  SupervisedStall
+} from "./StorySupervisor.ts"
 export {
   frozenTestsLead,
   StoryTuning,
@@ -127,6 +146,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
   // The services and the tuning the flow provided around this call fill
   // what the options leave unset.
   const options = withTuning(yield* resolveStoryServices(given), yield* StoryTuning)
+  const supervisor = Option.getOrUndefined(yield* Effect.serviceOption(StorySupervisor))
   const plan = yield* validateStoryPlan(options.plan)
   const { files } = options
   const events = context.events
@@ -142,6 +162,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
   const workspace = makeStoryWorkspace({ context, options, files, events })
   const {
     statePath,
+    planPath,
+    findingsPath,
     judgePath,
     reviewCacheDir,
     gateCommands,
@@ -193,7 +215,7 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     story: Story,
     state: StoryState,
     /** The epic gates' failures after the story's last merge: run as a revision task. */
-    mergeFailure?: ReviewResult
+    mergeFailure?: ReviewResultType
   ): Effect.fn.Return<
     {
       readonly judge: string | undefined
@@ -318,7 +340,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       evidenceNotes,
       gates,
       triage,
-      frozenTests: Effect.map(Ref.get(redTests), (red) => red?.frozen ?? []),
+      redTests: Ref.get(redTests),
+      supervisor,
       reviewRounds,
       judgeRounds,
       judgePath: judgePath(story),
@@ -523,7 +546,44 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     board,
     concurrency,
     laneOf,
-    attempt
+    attempt,
+    supervisor,
+    findingsOf: (story) =>
+      Effect.map(files.read(findingsPath(story)), (text) => (text ?? "").slice(-12_000)),
+    // The supervisor's tasks go on the story's own plan, like a revision's,
+    // and what the story review remembered no longer holds.
+    supervise: (story, decided) =>
+      Effect.gen(function* () {
+        const store = makePlanStore(files)
+        const current = yield* store.load(planPath(story))
+        if (current === undefined) {
+          return false
+        }
+        yield* store.save(
+          planPath(story),
+          Plan.make({
+            ...current,
+            tasks: [...current.tasks, ...supervisorTasks(decided).map((task) => Task.make(task))]
+          })
+        )
+        yield* files.remove(reviewStatePath(options.stateDir, story.id))
+        // The retry is judged again, not answered from the verdict that failed it.
+        yield* files.remove(judgePath(story))
+        yield* appendFindings(
+          story,
+          `supervisor — ${decided.diagnosis.trim()}`,
+          ReviewResult.make({
+            issues: decided.tasks.map((task) =>
+              ReviewIssue.make({
+                severity: "Info",
+                title: task.title,
+                description: task.description
+              })
+            )
+          })
+        )
+        return true
+      })
   })
   const ordered = plan.stories.flatMap((story) => {
     const outcome = recorded.find((candidate) => candidate.id === story.id)

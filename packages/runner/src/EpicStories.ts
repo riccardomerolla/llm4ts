@@ -1,6 +1,7 @@
 // Shared core of the epic-stories flow (ADR 0013): the operator flags, the
 // story-plan generator prompt and schema, the story judge, the gate runner,
 // and seat selection. The executor itself is `@llm4ts/flow/Stories`.
+import { storySupervisor } from "./EpicStoriesSupervisor.ts"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Effect from "effect/Effect"
@@ -41,7 +42,8 @@ import {
   StoryGateRunnerLive,
   StoryJudgeLive,
   StoryTestGateLive,
-  StoryWorktreeSetupLive
+  StoryWorktreeSetupLive,
+  StorySupervisorLive
 } from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
 import { settingGiven } from "@llm4ts/flow/Settings"
@@ -92,7 +94,8 @@ import {
   mergeRevisionsOption,
   parseEpicArgs,
   reviewOptions,
-  taskConcurrencyOption
+  taskConcurrencyOption,
+  storySizeOf
 } from "./EpicStoriesFlags.ts"
 import {
   type SelectedGates,
@@ -108,8 +111,19 @@ import {
   testGateCommand,
   type EpicGateCommands
 } from "./EpicStoriesGates.ts"
+export {
+  storySupervisor,
+  supervisorFailurePrompt,
+  supervisorPlanJsonSchema,
+  supervisorStallPrompt
+} from "./EpicStoriesSupervisor.ts"
 import { judgeStory } from "./EpicStoriesJudge.ts"
-import { epicIdFor, generateStoryPlan, pruneUnknownAnchors } from "./EpicStoriesPlan.ts"
+import {
+  epicIdFor,
+  generateStoryPlan,
+  pruneUnknownAnchors,
+  type StorySize
+} from "./EpicStoriesPlan.ts"
 import { epicOnDisk, landRounds, planRound, refineEpic } from "./EpicStoriesRefine.ts"
 import {
   awaitServer,
@@ -127,6 +141,7 @@ import {
 } from "./EpicStoriesSetup.ts"
 
 export {
+  storySizeOf,
   epicUsage,
   parseEpicArgs,
   mergeRevisionsOption,
@@ -165,6 +180,10 @@ export {
 } from "./EpicStoriesSeats.ts"
 export { blockedVerdictJsonSchema, verifyBlockedOn } from "./EpicStoriesBlocked.ts"
 export {
+  maxAcceptance,
+  oversizedStories,
+  storySizeRules,
+  type StorySize,
   epicIdFor,
   storyJsonSchema,
   storyPlanJsonSchema,
@@ -438,6 +457,8 @@ export interface PlanInputs {
   readonly guidance: string
   readonly brief: string | undefined
   readonly orientation: string | undefined
+  /** How big the stories should be (ADR 0063); a generator of its own may ignore it. */
+  readonly storySize: StorySize
   readonly files: PlainFileStoreShape
   readonly stateDir: string
 }
@@ -525,6 +546,12 @@ export interface EpicStoriesOptions {
    * by the judge's agent, with write access, before it fails.
    */
   readonly rescue?: boolean
+  /**
+   * The supervisor (ADR 0063): a failed story is read against the whole
+   * epic, given tasks and advice and retried once; a review that is not
+   * converging gets one note.
+   */
+  readonly supervisor?: boolean
 }
 
 /** The runner options the two flags above add; empty when neither is set. */
@@ -561,6 +588,8 @@ export interface EpicSettings {
   readonly environment: Readonly<Record<string, string | undefined>>
   /** `--defer-findings` or `LLM4TS_DEFER_FINDINGS` (ADR 0031). */
   readonly deferring: boolean
+  /** `--story-size` or `LLM4TS_STORY_SIZE` (ADR 0063). */
+  readonly storySize: StorySize
   readonly estimate: ReturnType<typeof estimatedUsageOptionsFromEnv>
   /** Characters of a diff the judge reads. */
   readonly contextBudget: number
@@ -591,6 +620,7 @@ export const epicSettingsOf = (
     flags,
     environment,
     deferring,
+    storySize: storySizeOf(flags.storySize, environment),
     estimate: estimatedUsageOptionsFromEnv(environment),
     contextBudget: budget(environment),
     gateRun: gateRunOptions(environment),
@@ -1122,6 +1152,16 @@ const unitRunner = Effect.fnUntraced(function* (
           setupCommand === undefined
             ? Layer.empty
             : StoryWorktreeSetupLive(inAppDir(appDir, setupIn(processes, events, setupCommand))),
+          options.supervisor !== true
+            ? Layer.empty
+            : StorySupervisorLive(
+                storySupervisor({
+                  // A judge's seat: it reads, and is the stronger model of the run.
+                  seat: context.roster?.forRole("judge") ?? context.judge ?? reasoningMeter.service,
+                  events,
+                  plan: work.plan
+                })
+              ),
           options.storyJudge === undefined
             ? Layer.empty
             : StoryJudgeLive(
@@ -1397,7 +1437,8 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                       epicId,
                       guidance,
                       brief,
-                      orientation
+                      orientation,
+                      settings.storySize
                     )
                   : options.generatePlan({
                       reasoning: reasoningMeter.service,
@@ -1407,6 +1448,7 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
                       guidance,
                       brief,
                       orientation,
+                      storySize: settings.storySize,
                       files,
                       stateDir
                     })

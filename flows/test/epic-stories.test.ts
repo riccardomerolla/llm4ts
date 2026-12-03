@@ -1,3 +1,4 @@
+import { scripted } from "./support.ts"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -93,7 +94,12 @@ import {
   epicSettingsOf,
   judgedDimensionsOf,
   storyJudgeQuery,
+  generateStoryPlan,
+  oversizedStories,
   storyPlanInstructions,
+  storySizeOf,
+  supervisorFailurePrompt,
+  supervisorStallPrompt,
   verifyBlockedOn,
   worktreeRootFor,
   worktreeSetupCommand
@@ -874,6 +880,120 @@ describe("epic-stories flags and seats", () => {
     assert.isUndefined(plain.tuning.votes)
     assert.isUndefined(plain.executor.deferNonBlocking)
     assert.isUndefined(plain.executor.reviewRounds)
+  })
+
+  it("a small story size changes what the planner is told and what it is held to", () => {
+    const normal = storyPlanInstructions("e", "rules")
+    const small = storyPlanInstructions("e", "rules", undefined, "small")
+    assert.include(normal, "`acceptance`: two to six observable outcomes")
+    assert.notInclude(normal, "SMALL stories")
+    assert.include(small, "`acceptance`: one or two observable outcomes")
+    assert.include(small, "SMALL stories")
+    const plan = StoryPlan.make({
+      epicId: "e",
+      epic: "E.",
+      stories: [
+        Story.make({ id: "a", title: "A", description: "a", owned: ["a"], acceptance: ["1", "2"] }),
+        Story.make({
+          id: "b",
+          title: "B",
+          description: "b",
+          owned: ["b"],
+          acceptance: ["1", "2", "3"]
+        })
+      ]
+    })
+    assert.deepStrictEqual(oversizedStories(plan, "small"), ["b"])
+    assert.deepStrictEqual(oversizedStories(plan, "normal"), [])
+    // The flag wins over the setting; unset, a story is small.
+    assert.strictEqual(storySizeOf(undefined, {}), "small")
+    assert.strictEqual(storySizeOf(undefined, { LLM4TS_STORY_SIZE: "normal" }), "normal")
+    assert.strictEqual(storySizeOf("small", { LLM4TS_STORY_SIZE: "normal" }), "small")
+    const flags = Effect.runSync(parseEpicArgs(["--story-size", "small", "an epic"]))
+    assert.strictEqual(flags.storySize, "small")
+    assert.include(
+      Effect.runSync(Effect.flip(parseEpicArgs(["--story-size=tiny"]))).message,
+      "--story-size takes small or normal"
+    )
+  })
+
+  it.effect("the planner is asked again when a story is larger than its size allows", () =>
+    Effect.gen(function* () {
+      const story = (id: string, criteria: number) => ({
+        id,
+        title: id,
+        description: id,
+        dependsOn: [],
+        owned: [`src/${id}`],
+        sharedReadOnly: [],
+        readFirst: [],
+        acceptance: Array.from({ length: criteria }, (_, index) => `outcome ${index + 1}`),
+        provides: []
+      })
+      const reasoning = yield* scripted([
+        { epicId: "x", epic: "x", stories: [story("big", 4)] },
+        { epicId: "x", epic: "x", stories: [story("one", 2), story("two", 2)] }
+      ])
+      const events = yield* makeCollectingFlowEvents
+      const plan = yield* generateStoryPlan(
+        reasoning.service,
+        events,
+        "An epic.",
+        "e",
+        "rules",
+        undefined,
+        undefined,
+        "small"
+      )
+      assert.deepStrictEqual(
+        plan.stories.map((item) => item.id),
+        ["one", "two"]
+      )
+      const asked = yield* reasoning.prompts
+      assert.strictEqual(asked.length, 2)
+      assert.include(asked[1] ?? "", "more than 2 acceptance criteria: big")
+    })
+  )
+
+  it("the supervisor is shown the failed story against the whole epic", () => {
+    const first = Story.make({
+      id: "contract",
+      title: "Contract",
+      description: "The accounts contract.",
+      owned: ["src/contract"],
+      provides: ["AccountsContract"]
+    })
+    const second = Story.make({
+      id: "screen",
+      title: "Screen",
+      description: "The accounts screen.",
+      owned: ["src/screen"],
+      dependsOn: ["contract"],
+      acceptance: ["lists the accounts"]
+    })
+    const plan = StoryPlan.make({ epicId: "e", epic: "E.", stories: [first, second] })
+    const prompt = supervisorFailurePrompt(
+      {
+        story: second,
+        reason: "judge not cleared after 3 story review rounds",
+        kind: "judge",
+        findings: "## judge round 3 — not cleared",
+        epic: [
+          { id: "contract", title: "Contract", status: "done" },
+          { id: "screen", title: "Screen", status: "running" }
+        ]
+      },
+      plan
+    )
+    assert.include(prompt, "Story screen: Screen")
+    assert.include(prompt, "It failed (judge): judge not cleared after 3 story review rounds")
+    assert.include(prompt, "- contract provides: AccountsContract")
+    assert.include(prompt, "- screen (running) ← this story")
+    assert.include(prompt, "## judge round 3 — not cleared")
+    assert.include(prompt, "a test frozen by the red phase")
+    const stall = supervisorStallPrompt({ story: second, round: 2, findings: "- slow" }, plan)
+    assert.include(stall, "after round 2")
+    assert.include(stall, "- contract: provides AccountsContract")
   })
 
   it("the planner is told when a story is a foundation one", () => {

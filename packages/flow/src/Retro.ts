@@ -322,6 +322,13 @@ const storySection = (
       case "StageFailed":
         traceLines.push(`- stage failed (${event.stage}): ${event.message}`)
         break
+      case "SupervisorActed":
+        traceLines.push(
+          `- supervisor ${event.action}: ${event.note}${
+            event.needsPerson === undefined ? "" : ` (needs a person: ${event.needsPerson})`
+          }`
+        )
+        break
       case "StoryJudged":
         traceLines.push(
           `- judge round ${event.round}: ${event.cleared ? "cleared" : `not cleared, ${event.issues} issue(s)`}${

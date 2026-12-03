@@ -318,6 +318,25 @@ export class StoryJudged extends Schema.TaggedClass<StoryJudged>()("StoryJudged"
 }) {}
 
 /**
+ * The epic's supervisor acted on a story (ADR 0063): it sent a failed story
+ * back with tasks, declined to, or gave a stalled review a note.
+ */
+export class SupervisorActed extends Schema.TaggedClass<SupervisorActed>()("SupervisorActed", {
+  lane: Schema.String,
+  /** `watching` is said once, when a supervised run starts, so a view can show the seat. */
+  action: Schema.Literals(["watching", "retried", "declined", "advised"]),
+  /** Its diagnosis of the failure, or its note for the review. */
+  note: Schema.String,
+  /** Tasks it put on the story's plan; 0 unless it retried. */
+  tasks: Schema.Int,
+  /** What it said a person has to decide, when the story cannot be fixed inside it. */
+  needsPerson: Schema.optionalKey(Schema.String),
+  /** Supervised retries spent in the run so far, and how many it may spend; absent for a note. */
+  spent: Schema.optionalKey(Schema.Int),
+  budget: Schema.optionalKey(Schema.Int)
+}) {}
+
+/**
  * The executor roster's events (ADR 0019, 0022). `label` names who holds the
  * lease — a story's id, or "the run" — so a view can put an executor on its lane.
  */
@@ -541,6 +560,7 @@ export const FlowEvent = Schema.Union([
   ExecutorResumed,
   ExecutorHandedOver,
   StoryJudged,
+  SupervisorActed,
   RoundtableTurn,
   BriefReported,
   Timed,
@@ -719,6 +739,7 @@ const laneRules = {
   ExecutorResumed: unlaned,
   ExecutorHandedOver: unlaned,
   StoryJudged: carried,
+  SupervisorActed: carried,
   RoundtableTurn: carried,
   BriefReported: carried,
   // The lane's executor is its coder's: it names a coder call or tool, not

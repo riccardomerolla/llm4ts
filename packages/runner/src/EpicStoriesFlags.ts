@@ -28,6 +28,8 @@ export interface EpicArgs {
   readonly mergeRevisions: number | undefined
   /** `--task-concurrency <n>`: coders one story may hold at once (ADR 0034). */
   readonly taskConcurrency: number | undefined
+  /** `--story-size <small|normal>`: how big the planner makes a story (ADR 0063). */
+  readonly storySize: "small" | "normal" | undefined
   /** `--land[=branch]`: land the finished epic on that branch (default main) and stop. */
   readonly land: string | undefined
   /** `--keep-worktrees`: after landing, keep the story worktrees and branches. */
@@ -61,6 +63,11 @@ export const epicUsage = [
   "                      beside the judge; task: every task, as before 2.51)",
   "  --review-rounds <n> rounds of the story review (default 3); in task mode, judge attempts",
   "                      (default 2). --judge-rounds and LLM4TS_JUDGE_ROUNDS set it too",
+  "  --story-size <small|normal> how big the planner makes a story (default small: one or two",
+  "                      acceptance criteria per story, one file and its test or one",
+  "                      behaviour). normal allows up to six criteria, for a strong coder.",
+  "                      Takes effect when the plan is written.",
+  "                      LLM4TS_STORY_SIZE sets it too",
   "  --task-concurrency <n> coders one story may hold at once (default 1: every task in order).",
   "                      Above 1, a task the plan says needs nothing still running, and whose",
   "                      Owns: paths overlap no running task's, goes to a free coder in its own",
@@ -79,6 +86,10 @@ export const epicUsage = [
   "  --no-rescue         fail a story its last review round leaves open; by default the",
   "                      judge's agent first takes the coder's seat for one rescue turn, then",
   "                      the gates and the judge decide (ADR 0054). LLM4TS_RESCUE=off sets it",
+  "  --no-supervisor     leave a failed story failed; by default a supervisor reads it against",
+  "                      the whole epic, adds tasks and advice to its plan and retries it once,",
+  "                      and advises a review that is not converging (ADR 0063).",
+  "                      LLM4TS_SUPERVISOR=off sets it",
   "  --no-test-first     plan a story's tasks straight from it; by default its coder first",
   "                      writes one test per acceptance criterion, proves them red with the",
   "                      test gate, and they are frozen (ADR 0053). LLM4TS_TEST_FIRST=off sets it",
@@ -128,7 +139,14 @@ const integer =
 
 type Valued = {
   readonly [
-    K in "epic" | "concurrency" | "taskConcurrency" | "mergeRevisions" | "reviewAt" | "judgeRounds"
+    K in
+      | "epic"
+      | "concurrency"
+      | "taskConcurrency"
+      | "mergeRevisions"
+      | "reviewAt"
+      | "judgeRounds"
+      | "storySize"
   ]: {
     readonly names: ReadonlyArray<string>
     readonly read: (raw: string | undefined, name: string) => Reading<NonNullable<EpicArgs[K]>>
@@ -146,6 +164,13 @@ const valued: Valued = {
   },
   concurrency: { names: ["--concurrency"], read: integer(1, "positive", false) },
   taskConcurrency: { names: ["--task-concurrency"], read: integer(1, "positive", true) },
+  storySize: {
+    names: ["--story-size"],
+    read: (raw) =>
+      raw === "small" || raw === "normal"
+        ? read(raw)
+        : refused("--story-size takes small or normal")
+  },
   mergeRevisions: { names: ["--merge-revisions"], read: integer(0, "non-negative", true) },
   reviewAt: {
     names: ["--review-at"],
@@ -160,6 +185,7 @@ const valuedKeys = [
   "epic",
   "concurrency",
   "taskConcurrency",
+  "storySize",
   "mergeRevisions",
   "reviewAt",
   "judgeRounds"
@@ -205,6 +231,7 @@ const epicFlags = {
   epic: Flag.String("epic").pipe(Flag.optional),
   concurrency: Flag.String("concurrency").pipe(Flag.optional),
   taskConcurrency: Flag.String("task-concurrency").pipe(Flag.optional),
+  storySize: Flag.String("story-size").pipe(Flag.optional),
   mergeRevisions: Flag.String("merge-revisions").pipe(Flag.optional),
   reviewAt: Flag.String("review-at").pipe(Flag.optional),
   judgeRounds: Flag.String("review-rounds").pipe(Flag.optional),
@@ -221,6 +248,7 @@ interface EpicFlagValues {
   readonly epic: Option.Option<string>
   readonly concurrency: Option.Option<string>
   readonly taskConcurrency: Option.Option<string>
+  readonly storySize: Option.Option<string>
   readonly mergeRevisions: Option.Option<string>
   readonly reviewAt: Option.Option<string>
   readonly judgeRounds: Option.Option<string>
@@ -232,6 +260,7 @@ const commandName: Readonly<Record<(typeof valuedKeys)[number], string>> = {
   epic: "--epic",
   concurrency: "--concurrency",
   taskConcurrency: "--task-concurrency",
+  storySize: "--story-size",
   mergeRevisions: "--merge-revisions",
   reviewAt: "--review-at",
   judgeRounds: "--review-rounds"
@@ -327,6 +356,7 @@ export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicAr
         deferFindings: values.deferFindings,
         mergeRevisions: valueOf("mergeRevisions", values.mergeRevisions),
         taskConcurrency: valueOf("taskConcurrency", values.taskConcurrency),
+        storySize: valueOf("storySize", values.storySize),
         land: Option.getOrUndefined(values.land),
         keepWorktrees: values.keepWorktrees,
         list: values.list,
@@ -351,6 +381,12 @@ export const mergeRevisionsOption = (
   const given = settingGiven("LLM4TS_MERGE_REVISIONS", environment)
   return given._tag === "Read" ? { mergeRevisions: given.value } : {}
 }
+
+/** How big the planner makes a story (ADR 0063): `--story-size`, else LLM4TS_STORY_SIZE. */
+export const storySizeOf = (
+  flag: "small" | "normal" | undefined,
+  environment: Readonly<Record<string, string | undefined>>
+): "small" | "normal" => flag ?? settingValue("LLM4TS_STORY_SIZE", environment)
 
 /**
  * Coders per story (ADR 0034): `--task-concurrency`, else

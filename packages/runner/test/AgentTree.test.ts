@@ -15,6 +15,7 @@ import {
   RoundtableTurn,
   JudgmentObserved,
   StoryJudged,
+  SupervisorActed,
   StageStarted,
   StoryStatusChanged,
   TaskCompleted,
@@ -551,6 +552,66 @@ describe("agent tree", () => {
     ).join("\n")
     assert.include(cleared, "│ » home r2: cleared")
     assert.include(cleared, "judge            home r2 · cleared → merge")
+  })
+
+  it("shows the supervisor once a run has one, and what it did last (ADR 0063)", () => {
+    const none = fold([at(0, StageStarted.make({ stage: "story home", lane: "home" }))])
+    assert.isUndefined(none.supervisor)
+    assert.notInclude(frame(none).join("\n"), "SUPERVISOR")
+
+    const watching = fold([
+      at(
+        0,
+        SupervisorActed.make({
+          lane: "",
+          action: "watching",
+          note: "",
+          tasks: 0,
+          spent: 0,
+          budget: 4
+        })
+      )
+    ])
+    assert.deepStrictEqual(watching.supervisor, {
+      retried: 0,
+      declined: 0,
+      advised: 0,
+      spent: 0,
+      budget: 4,
+      last: undefined
+    })
+    const idle = frame(watching).join("\n")
+    assert.include(idle, "SUPERVISOR")
+    assert.include(idle, "» watching")
+    assert.include(idle, "0/4")
+
+    const acted = fold(
+      [
+        at(
+          5,
+          SupervisorActed.make({
+            lane: "home",
+            action: "retried",
+            note: "the export is missing",
+            tasks: 2,
+            spent: 1,
+            budget: 4
+          })
+        ),
+        at(9, SupervisorActed.make({ lane: "list", action: "advised", note: "n", tasks: 0 }))
+      ],
+      watching
+    )
+    assert.strictEqual(acted.supervisor?.retried, 1)
+    assert.strictEqual(acted.supervisor?.advised, 1)
+    // A note carries no budget: the last figures stand.
+    assert.strictEqual(acted.supervisor?.spent, 1)
+    assert.strictEqual(acted.supervisor?.budget, 4)
+    assert.strictEqual(acted.supervisor?.last?.lane, "list")
+    const text = frame(acted).join("\n")
+    assert.include(text, "» advised list")
+    assert.include(text, "1/4")
+    assert.include(text, "home · retried with 2 task(s) · the export is missing")
   })
 
   it("keeps an older trace's roster lease lines out of the log, but not its other roster notes", () => {

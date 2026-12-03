@@ -466,7 +466,13 @@ export const storyTaskPlanInstructions = (story: Story): string =>
  * The rescuer's one turn (ADR 0054): the story, what is still open, and that
  * the coder's rounds are spent, so the fix is the rescuer's to make now.
  */
-export const rescuePrompt = (story: Story, why: string, standing: ReviewResult): string =>
+export const rescuePrompt = (
+  story: Story,
+  why: string,
+  standing: ReviewResult,
+  /** The red tests frozen by test-first: named, so "a frozen red test" is not a guess. */
+  frozen: ReadonlyArray<string> = []
+): string =>
   [
     `You are taking over story ${story.id} ("${story.title}") from its coder: ${why}.`,
     "Fix what is still open below yourself, in this working tree, inside the story's owned",
@@ -477,6 +483,13 @@ export const rescuePrompt = (story: Story, why: string, standing: ReviewResult):
     ...(story.acceptance.length === 0
       ? []
       : ["", "Done when:", ...story.acceptance.map((line) => `- ${line}`)]),
+    ...(frozen.length === 0
+      ? []
+      : [
+          "",
+          "Frozen red tests (do not edit these files; one you change is put back before the gates run):",
+          ...frozen.map((path) => `- ${path}`)
+        ]),
     "",
     "Still open:",
     issueLines(standing)

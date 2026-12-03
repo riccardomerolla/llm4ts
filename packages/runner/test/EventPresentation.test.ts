@@ -35,6 +35,7 @@ import {
   StageStarted,
   StoryJudged,
   StoryStatusChanged,
+  SupervisorActed,
   TaskCompleted,
   TaskStarted,
   TasksPlanned,
@@ -164,6 +165,11 @@ const cases: {
     "0000",
     "a judge verdict"
   ],
+  SupervisorActed: [
+    SupervisorActed.make({ lane, action: "retried", note: "the export is missing", tasks: 1 }),
+    "0000",
+    "a supervisor decision"
+  ],
   RoundtableTurn: [
     RoundtableTurn.make({
       lane,
@@ -292,7 +298,8 @@ describe("eventPresentation", () => {
       "Parked",
       "StageFailed",
       "StoryJudged",
-      "StoryStatusChanged"
+      "StoryStatusChanged",
+      "SupervisorActed"
     ])
     assert.deepStrictEqual(presentationOf(cases.StageFailed[0]).digest?.(cases.StageFailed[0]), {
       text: "branch failed: red",
@@ -340,6 +347,7 @@ describe("laneOfEvent", () => {
       "ReviewFindingDemoted",
       "RoundtableTurn",
       "StoryJudged",
+      "SupervisorActed",
       "Timed"
     ])
     assert.deepStrictEqual(

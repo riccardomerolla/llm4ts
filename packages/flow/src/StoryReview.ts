@@ -5,16 +5,31 @@
  * and the rescue turn. Returns the judge's note and what was deferred;
  * fails with `StoryFailed` when the story does not clear.
  */
-import type { PlainFileStoreShape } from "./Persistence.ts"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
+import { type StorySupervisorShape } from "./StorySupervisor.ts"
+import {
+  type RedTests,
+  StoryVerdict,
+  rescuePrompt,
+  judgeRecheckLead,
+  reviewStatePath,
+  deferredLine,
+  Verdict,
+  issueLines,
+  failed,
+  type StorySeats,
+  type StoriesOptions,
+  frozenTestsLead
+} from "./StoriesModel.ts"
+import { type PlainFileStoreShape } from "./Persistence.ts"
 import { makeChat } from "./Chat.ts"
 import { flowReviewer } from "./Flow.ts"
-import type { FlowContextShape } from "./FlowContext.ts"
+import { type FlowContextShape } from "./FlowContext.ts"
 import { type FlowError } from "./FlowError.ts"
-import { Info, StoryJudged, type FlowEventsShape } from "./FlowEvents.ts"
+import { Info, StoryJudged, type FlowEventsShape, SupervisorActed } from "./FlowEvents.ts"
 import { withTimedRole } from "./Timing.ts"
 import { type GitToolShape } from "./GitTool.ts"
 import { stage } from "./PlanExecution.ts"
@@ -32,19 +47,6 @@ import { ReviewMemory } from "./Recheck.ts"
 import { cachedValue, fingerprintOf } from "./ReviewCache.ts"
 import { type Story } from "./StoryPlan.ts"
 import { withKindSpan } from "./Spans.ts"
-import {
-  StoryVerdict,
-  rescuePrompt,
-  judgeRecheckLead,
-  reviewStatePath,
-  deferredLine,
-  Verdict,
-  issueLines,
-  failed,
-  type StorySeats,
-  type StoriesOptions,
-  frozenTestsLead
-} from "./StoriesModel.ts"
 
 /** What the review of one story needs from the executor running it. */
 export interface StoryReviewDeps {
@@ -73,7 +75,9 @@ export interface StoryReviewDeps {
   readonly gates: Effect.Effect<ReviewResult, FlowError>
   readonly triage: GateTriageOptions
   /** The red tests frozen by test-first (ADR 0053), as they stand at each verdict. */
-  readonly frozenTests: Effect.Effect<ReadonlyArray<string>>
+  readonly redTests: Effect.Effect<RedTests | undefined>
+  /** The epic's supervisor (ADR 0063), when the caller provided one. */
+  readonly supervisor: StorySupervisorShape | undefined
   readonly reviewRounds: number
   readonly judgeRounds: number
   readonly judgePath: string
@@ -126,7 +130,8 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
     evidenceNotes,
     gates,
     triage,
-    frozenTests,
+    redTests,
+    supervisor,
     reviewRounds,
     judgeRounds,
     judgePath,
@@ -178,7 +183,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
         ...judgeRecheckLead(prior),
         // No fix can change the red tests: the story is not judged on how
         // they are written.
-        ...frozenTestsLead(yield* frozenTests),
+        ...frozenTestsLead((yield* redTests)?.frozen ?? []),
         ...(evidenceNotes.length === 0
           ? []
           : [
@@ -304,6 +309,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
       if (options.rescue !== true || rescuer === undefined) {
         return undefined
       }
+      const red = yield* redTests
       yield* lane.publish(
         Info.make({
           lane: story.id,
@@ -314,9 +320,28 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
         lane,
         `story ${story.id}: rescue`,
         Effect.flatMap(makeChat(rescuer, { system, events, agent: "rescuer" }), (chat) =>
-          chat.ask(rescuePrompt(story, why, standing))
+          chat.ask(rescuePrompt(story, why, standing, red?.frozen ?? []))
         )
       )
+      // The rescue may not change a frozen red test either (ADR 0053). One it
+      // changed is put back as the red phase froze it, so the gates that
+      // follow judge its production code and not a rewritten test.
+      if (red !== undefined) {
+        const touched = new Set([
+          ...(yield* git.changedFilesVsBase(red.commit)),
+          ...(yield* git.uncommittedFiles)
+        ])
+        const changed = red.frozen.filter((path) => touched.has(path))
+        if (changed.length > 0) {
+          yield* git.restorePaths(red.commit, changed)
+          yield* lane.publish(
+            Info.make({
+              lane: story.id,
+              message: `story ${story.id}: the rescue changed ${changed.length} frozen red test(s); put back as frozen: ${changed.join(", ")}`
+            })
+          )
+        }
+      }
       if ((yield* git.uncommittedFiles).length > 0) {
         yield* git.commitAll(`${story.id}: rescue`)
       }
@@ -389,6 +414,50 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
       }
       const judgeRuns = yield* Ref.make(0)
       const lastRound = yield* Ref.make(0)
+      /** How many findings each round left, to see a review that is not converging. */
+      const counts = yield* Ref.make<ReadonlyArray<number>>([])
+      const advised = yield* Ref.make(false)
+      /**
+       * One note from the supervisor (ADR 0063) for the fix turn after a round
+       * that left as many findings as the one before; nothing otherwise.
+       */
+      const stalledAdvice = (open: ReviewResult | undefined): Effect.Effect<string, FlowError> =>
+        Effect.gen(function* () {
+          const seen = yield* Ref.get(counts)
+          const last = seen.at(-1)
+          const before = seen.at(-2)
+          if (
+            supervisor === undefined ||
+            open === undefined ||
+            last === undefined ||
+            before === undefined ||
+            last < before ||
+            (yield* Ref.get(advised))
+          ) {
+            return ""
+          }
+          yield* Ref.set(advised, true)
+          const advice = yield* supervisor
+            .onStalledReview({ story, round: seen.length, findings: issueLines(open) })
+            .pipe(Effect.catch(() => Effect.succeed(undefined)))
+          if (advice === undefined || advice.trim().length === 0) {
+            return ""
+          }
+          yield* lane.publish(
+            SupervisorActed.make({
+              lane: story.id,
+              action: "advised",
+              note: advice.trim(),
+              tasks: 0
+            })
+          )
+          yield* appendFindings(
+            story,
+            `supervisor advice after round ${seen.length}: ${advice.trim()}`,
+            ReviewResult.make({ issues: [] })
+          )
+          return `\n\nFrom the epic's supervisor, who sees every story:\n${advice.trim()}`
+        })
       // A judge that scores `provides` at 0 is owed a piece no fix turn writes.
       const missingPiece = (verdict: ReviewResult | undefined): verdict is StoryVerdict =>
         verdict instanceof StoryVerdict &&
@@ -419,13 +488,17 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
               return ""
             }
             // A BLOCKED_ON from the fix turn stops the story like a task's would.
-            yield* fixTurn(storyFixPrompt(prompt, yield* Ref.get(lastStanding)))
+            const open = yield* Ref.get(lastStanding)
+            yield* fixTurn(`${storyFixPrompt(prompt, open)}${yield* stalledAdvice(open)}`)
             yield* git.commitAll(`${story.id}: story review fixes`)
             return ""
           }),
         onRound: (round, standing, settled) =>
           Effect.andThen(
-            Effect.andThen(Ref.set(lastRound, round), Ref.set(lastStanding, standing)),
+            Effect.andThen(
+              Ref.update(counts, (all) => [...all, standing.issues.length]),
+              Effect.andThen(Ref.set(lastRound, round), Ref.set(lastStanding, standing))
+            ),
             appendFindings(
               story,
               `story review round ${round} — ${

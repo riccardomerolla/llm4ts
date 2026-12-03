@@ -61,6 +61,7 @@ describe("epic-draft plan", () => {
         guidance: "",
         brief: undefined,
         orientation: undefined,
+        storySize: "normal",
         files: memory.store,
         stateDir: "/s"
       })

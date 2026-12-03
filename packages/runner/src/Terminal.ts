@@ -222,6 +222,7 @@ export const terminalLine = (
     case "BlackboardRun":
     case "UsageProgress":
     case "StoryJudged":
+    case "SupervisorActed":
     case "RoundtableTurn":
     case "BriefReported":
     case "Timed":
