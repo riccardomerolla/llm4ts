@@ -374,6 +374,13 @@ export const settings = {
     fallback: fallback.value(true, "on"),
     doc: "The epic-stories supervisor may release a frozen red test for a rewrite when the test itself is what is wrong; the rewrite must keep naming its acceptance criteria and is frozen again. off leaves that decision to a person (--unfreeze)."
   }),
+  LLM4TS_SUPERVISOR_SLOW_MINUTES: setting({
+    group: "review",
+    scope: "project",
+    value: Value.count,
+    fallback: fallback.value(15, "15"),
+    doc: "A coder turn of an epic-stories story that has run this many minutes is shown to the supervisor with what the coder did last; the supervisor lets it run or ends the turn and starts it again with advice. Shown at most three times per story, restarted at most twice. 0 watches no turn."
+  }),
   LLM4TS_RESCUE: setting({
     group: "review",
     scope: "project",

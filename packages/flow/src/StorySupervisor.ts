@@ -4,6 +4,8 @@
  * and judge see one story; the supervisor sees the epic. When a story fails
  * it says what to add to that story's plan before one retry, and when a
  * story's review is not converging it gives the next fix turn one note.
+ * When a coder turn runs long it reads what the coder is doing and may
+ * restart the turn with advice (ADR 0065).
  * It never changes the story plan itself or a rule. It may release a red
  * test the red phase froze, when the test is what is wrong (ADR 0064): the
  * retry may then rewrite it, and it is frozen again afterwards.
@@ -70,6 +72,21 @@ export interface SupervisedStall {
   readonly findings: string
 }
 
+/** A coder turn that has run long (ADR 0065), as the supervisor is shown it. */
+export interface SupervisedSlowTurn {
+  readonly story: Story
+  /** How long the turn has run. */
+  readonly minutes: number
+  /** Tool calls the turn made so far. */
+  readonly toolCalls: number
+  /** What the coder did and said last, oldest first. */
+  readonly activity: string
+  /** The tail of the story's findings log. */
+  readonly findings: string
+  /** How many times this story's turns were shown before this one. */
+  readonly asked: number
+}
+
 export interface StorySupervisorShape {
   /** A story failed: what to add to its plan before one retry; undefined leaves it failed. */
   readonly onFailure: (
@@ -77,6 +94,12 @@ export interface StorySupervisorShape {
   ) => Effect.Effect<SupervisorPlan | undefined, FlowError>
   /** A review round left as many findings as the one before: one note for the next fix turn. */
   readonly onStalledReview: (stall: SupervisedStall) => Effect.Effect<string | undefined, FlowError>
+  /**
+   * A coder turn has run long (ADR 0065): advice ends the turn and starts it
+   * again with that advice; undefined lets it run on. A supervisor without
+   * this is never asked.
+   */
+  readonly onSlowTurn?: (slow: SupervisedSlowTurn) => Effect.Effect<string | undefined, FlowError>
 }
 
 export class StorySupervisor extends Context.Service<StorySupervisor, StorySupervisorShape>()(
@@ -92,6 +115,12 @@ export const supervisedRetriesPerStory = 1
 /** How many supervised retries one run of `stories` stories may spend in all. */
 export const supervisedRetriesPerRun = (stories: number): number =>
   Math.max(2, Math.ceil(stories / 3))
+
+/** How many times one story's slow turns are shown to the supervisor. */
+export const slowTurnChecksPerStory = 3
+
+/** How many of one story's turns the supervisor may end and restart with advice. */
+export const slowTurnAdvicePerStory = 2
 
 /** The tasks as they go on the story's plan: titled as the supervisor's, the advice with each. */
 export const supervisorTasks = (

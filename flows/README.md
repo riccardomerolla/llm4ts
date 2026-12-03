@@ -387,7 +387,11 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   story's findings against the epic's state, adds `Supervisor n` tasks and
   advice to the story's plan, and the story is retried once before its
   dependents are put on hold. When a review round leaves as many findings
-  as the one before, its note opens the next fix turn. It never changes the story plan or a rule; when a story
+  as the one before, its note opens the next fix turn. When a coder turn
+  has run 15 minutes (`LLM4TS_SUPERVISOR_SLOW_MINUTES`; 0 watches no turn)
+  it reads what the coder did last and either lets the turn run or ends it
+  and starts it again with advice: at most three looks and two restarts per
+  story (ADR 0065). It never changes the story plan or a rule; when a story
   needs that, it says what you have to decide, on the story's failure
   reason.
 - A red test that is itself wrong can be released for a rewrite (ADR

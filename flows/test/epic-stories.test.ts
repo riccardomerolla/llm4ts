@@ -99,6 +99,7 @@ import {
   storyPlanInstructions,
   storySizeOf,
   supervisorFailurePrompt,
+  supervisorSlowTurnPrompt,
   supervisorStallPrompt,
   verifyBlockedOn,
   worktreeRootFor,
@@ -1020,6 +1021,22 @@ describe("epic-stories flags and seats", () => {
     const stall = supervisorStallPrompt({ story: second, round: 2, findings: "- slow" }, plan)
     assert.include(stall, "after round 2")
     assert.include(stall, "- contract: provides AccountsContract")
+    const slow = supervisorSlowTurnPrompt(
+      {
+        story: second,
+        minutes: 15,
+        toolCalls: 42,
+        activity: "$ bash mvn test\n  (that call failed)",
+        findings: "",
+        asked: 1
+      },
+      plan
+    )
+    assert.include(slow, "for 15 minute(s) and 42 tool call(s)")
+    assert.include(slow, "$ bash mvn test")
+    assert.include(slow, "- contract: provides AccountsContract")
+    assert.include(slow, "shown this story's turns 1 time(s) before")
+    assert.include(slow, "do not restart a turn that is merely slow")
   })
 
   it("the planner is told when a story is a foundation one", () => {

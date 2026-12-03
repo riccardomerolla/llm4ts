@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The epic-stories supervisor watches coder turns that run long (ADR 0065).
+  A turn that has run 15 minutes is shown to it with what the coder did and
+  said last, the story, the other stories and the story's findings log. It
+  lets a turn that is progressing run on, and ends a stuck one and starts it
+  again with advice, the coder's work kept in its worktree. A story's turns
+  are shown at most three times and restarted at most twice.
+  `LLM4TS_SUPERVISOR_SLOW_MINUTES` sets the time; 0 watches no turn.
+- `StoriesOptions.slowTurn` and `StorySupervisorShape.onSlowTurn` for a flow
+  of its own; a supervisor without `onSlowTurn` is never asked.
+
 ## 4.24.1
 
 ### Fixed

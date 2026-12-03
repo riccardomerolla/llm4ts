@@ -36,6 +36,7 @@ import { type LlmServiceShape } from "@llm4ts/core/LlmService"
 import { makeChat } from "./Chat.ts"
 import { type GitToolShape } from "./GitTool.ts"
 import { withTimedRole } from "./Timing.ts"
+import { superviseSlowTurns, type SlowTurnOptions } from "./StorySlowTurn.ts"
 
 export interface StoryTurnsDeps {
   readonly story: Story
@@ -264,6 +265,8 @@ export interface StorySeatsDeps {
   readonly statePath: string
   /** The epic checkout, named in the perimeter rules. */
   readonly epicCheckout: string
+  /** Who is shown a coder turn that runs long (ADR 0065); absent: nobody. */
+  readonly slow?: SlowTurnOptions
 }
 
 /**
@@ -293,7 +296,12 @@ export const seatStory = Effect.fnUntraced(function* (deps: StorySeatsDeps) {
   const pushbacks = yield* Ref.make(0)
   const storyContext: FlowContextShape = {
     ...seats.context,
-    coder: watchForBlockedOn(seats.context.coder, blocked)
+    coder: watchForBlockedOn(
+      deps.slow === undefined
+        ? seats.context.coder
+        : superviseSlowTurns(seats.context.coder, deps.slow),
+      blocked
+    )
   }
   const git = storyContext.git
   const watchedSeats: StorySeats = { ...seats, context: storyContext }

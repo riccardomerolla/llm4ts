@@ -113,6 +113,7 @@ import {
   reviewFixer,
   reviewVotes,
   selectedPack,
+  slowTurnOption,
   stallOptions,
   testGateCommand,
   type EpicGateCommands
@@ -143,6 +144,7 @@ export {
   storySupervisor,
   supervisorFailurePrompt,
   supervisorPlanJsonSchema,
+  supervisorSlowTurnPrompt,
   supervisorStallPrompt
 } from "./EpicStoriesSupervisor.ts"
 
@@ -639,6 +641,7 @@ export const epicSettingsOf = (
       ...reviewVotes(environment),
       ...reviewFixer(environment),
       stall: stallOptions(environment),
+      ...slowTurnOption(environment),
       ...storyContextChars(environment)
     },
     executor: {

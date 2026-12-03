@@ -176,6 +176,14 @@ export const stallOptions = (
   }
 }
 
+/** `LLM4TS_SUPERVISOR_SLOW_MINUTES`: when a coder turn is shown to the supervisor (ADR 0065). */
+export const slowTurnOption = (
+  environment: Readonly<Record<string, string | undefined>>
+): { readonly slowTurn?: Duration.Duration } => {
+  const minutes = settingValue("LLM4TS_SUPERVISOR_SLOW_MINUTES", environment)
+  return minutes > 0 ? { slowTurn: Duration.minutes(minutes) } : {}
+}
+
 export const gateRunOptions = (
   environment: Readonly<Record<string, string | undefined>>
 ): GateRunOptions => ({ timeout: Duration.seconds(gateTimeoutSeconds(environment)) })

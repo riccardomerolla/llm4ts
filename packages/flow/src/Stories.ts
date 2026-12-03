@@ -48,6 +48,7 @@ import { makeStoryGates } from "./StoryGates.ts"
 import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
 import { resolveStoryServices, type StoriesInput } from "./StoryServices.ts"
 import { StorySupervisor, supervisorTasks } from "./StorySupervisor.ts"
+import { supervisedSlowTurns } from "./StorySlowTurn.ts"
 import { Plan, Task } from "./Plan.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
@@ -76,12 +77,15 @@ export {
   SupervisorTask,
   supervisedRetriesPerRun,
   supervisedRetriesPerStory,
+  slowTurnAdvicePerStory,
+  slowTurnChecksPerStory,
   supervisorTasks
 } from "./StorySupervisor.ts"
 export type {
   EpicStanding,
   StorySupervisorShape,
   SupervisedFailure,
+  SupervisedSlowTurn,
   SupervisedStall
 } from "./StorySupervisor.ts"
 export {
@@ -232,6 +236,14 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     FlowError,
     Scope.Scope
   > {
+    const slow = yield* supervisedSlowTurns({
+      story,
+      supervisor,
+      after: options.slowTurn,
+      lane: laneOf(story),
+      findings: Effect.map(files.read(findingsPath(story)), (text) => (text ?? "").slice(-6_000)),
+      record: (note) => appendFindings(story, note, ReviewResult.make({ issues: [] }))
+    })
     const {
       seats,
       roster,
@@ -250,7 +262,8 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       options,
       files,
       statePath: statePath(story),
-      epicCheckout: context.workDir
+      epicCheckout: context.workDir,
+      ...(slow === undefined ? {} : { slow })
     })
     /** What the coder claimed to have run and did not, task by task, for the judge. */
     const { checkEvidence, notes: evidenceNotes } = makeEvidenceCheck({

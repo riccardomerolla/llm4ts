@@ -3,7 +3,8 @@
 Status: Accepted · Date: 2026-12-03 · Extends ADR 0013, ADR 0023, ADR 0054, ADR 0057
 
 Decision 5 is amended by ADR 0064: the supervisor may also release a frozen
-red test for a rewrite.
+red test for a rewrite. ADR 0065 adds a third moment it acts: a coder turn
+that runs long.
 
 ## Context
 

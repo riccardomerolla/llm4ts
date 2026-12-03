@@ -12,6 +12,7 @@ import {
   SupervisorPlan,
   type StorySupervisorShape,
   type SupervisedFailure,
+  type SupervisedSlowTurn,
   type SupervisedStall
 } from "@llm4ts/flow/Stories"
 import { dependenciesOf, type StoryPlan } from "@llm4ts/flow/StoryPlan"
@@ -138,6 +139,53 @@ export const supervisorStallPrompt = (stall: SupervisedStall, plan: StoryPlan): 
     stall.findings
   ].join("\n")
 
+/** What the supervisor is asked about a coder turn that has run long (ADR 0065). */
+export const supervisorSlowTurnPrompt = (slow: SupervisedSlowTurn, plan: StoryPlan): string => {
+  const story = slow.story
+  return [
+    "You supervise a team of coding agents implementing an epic as parallel stories. One story's",
+    `coder has been inside a single turn for ${slow.minutes} minute(s) and ${slow.toolCalls} tool call(s) without`,
+    "finishing it. You cannot talk to it while it works. You can end the turn and start it again",
+    "with your advice; what it changed stays in its working tree.",
+    "",
+    "Read what it did last and decide:",
+    "- If it is making steady progress toward the story (new files, tests going from red to",
+    "  green, a different step each time), leave `advice` empty. Restarting costs it its train",
+    "  of thought, so do not restart a turn that is merely slow.",
+    "- If it is stuck (the same failure again and again, exploring without editing, fighting its",
+    "  tools or the environment, working outside the story, rebuilding what another story",
+    "  provides), write `advice`: at most six sentences saying what it is doing wrong and the",
+    "  next concrete step to take instead. Name files and commands. Do not restate the story.",
+    ...(slow.asked === 0
+      ? []
+      : [
+          `You were shown this story's turns ${slow.asked} time(s) before; do not repeat yourself.`
+        ]),
+    "",
+    `Story ${story.id}: ${story.title}`,
+    story.description.trim(),
+    ...(story.acceptance.length === 0
+      ? []
+      : ["Done when:", ...story.acceptance.map((line) => `- ${line}`)]),
+    `Owned paths: ${story.owned.join(", ")}`,
+    "",
+    "The epic's other stories:",
+    ...plan.stories
+      .filter((other) => other.id !== story.id)
+      .map(
+        (other) => `- ${other.id}: provides ${other.provides.join("; ") || "(nothing declared)"}`
+      ),
+    "",
+    "What the coder did and said last in this turn (`$` a tool call, `>` its own words):",
+    slow.activity.trim().length === 0 ? "(nothing: no output at all)" : slow.activity,
+    "",
+    "The story's findings log (most recent last):",
+    slow.findings.trim().length === 0 ? "(empty)" : slow.findings,
+    "",
+    'Respond only with JSON: {"diagnosis":"<what the coder is doing>","tasks":[],"advice":"<your advice, or empty>"}'
+  ].join("\n")
+}
+
 /** The supervisor over one unit's plan, asked through a read-only seat. */
 export const storySupervisor = (deps: {
   readonly seat: LlmServiceShape
@@ -176,6 +224,17 @@ export const storySupervisor = (deps: {
           "",
           'Respond only with JSON: {"diagnosis":"","tasks":[],"advice":"<your note>"}'
         ].join("\n"),
+        SupervisorPlan,
+        supervisorPlanJsonSchema
+      ),
+      (answer) => (answer.advice.trim().length === 0 ? undefined : answer.advice)
+    ),
+  onSlowTurn: (slow) =>
+    Effect.map(
+      structuredAndPublish(
+        deps.seat,
+        deps.events,
+        supervisorSlowTurnPrompt(slow, deps.plan),
         SupervisorPlan,
         supervisorPlanJsonSchema
       ),

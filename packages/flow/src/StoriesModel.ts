@@ -5,6 +5,7 @@
  * `Stories.ts` re-exports the public names; nothing else imports this.
  */
 import * as Context from "effect/Context"
+import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
@@ -763,6 +764,12 @@ export interface StoriesOptions {
   /** End a coder turn that repeats one tool call or goes silent (ADR 0027 decision 11). */
   readonly stall?: StallOptions
   /**
+   * A coder turn that has run this long is shown to the supervisor, which may
+   * restart it with advice (ADR 0065). Absent, or without a supervisor that
+   * reads slow turns: no turn is watched.
+   */
+  readonly slowTurn?: Duration.Duration
+  /**
    * The autonomy contract profile for the coder's system prompt (ADR 0027
    * decision 5). Default: the roster executor's `contract`, else `full`.
    */
@@ -978,6 +985,7 @@ export type StoryTaskOptions = Pick<
   | "taskConcurrency"
   | "contextChars"
   | "stall"
+  | "slowTurn"
   | "toolCalls"
   | "verifyBlocked"
 >
@@ -1021,7 +1029,7 @@ export const storiesOptions = (
  */
 export type StoryTuningShape = Pick<
   StoriesOptions,
-  "contextChars" | "fix" | "stall" | "votes" | "fixer"
+  "contextChars" | "fix" | "stall" | "slowTurn" | "votes" | "fixer"
 >
 
 export const StoryTuning = Context.Reference<StoryTuningShape>("@llm4ts/flow/Stories/StoryTuning", {
