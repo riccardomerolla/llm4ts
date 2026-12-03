@@ -135,7 +135,15 @@ export const redTestsLens = Reviewer.make({
     "For each tagged outcome, check that its tests assert the outcome itself (not an",
     "implementation detail), would fail on a wrong implementation, and cannot pass vacuously",
     "(no assertion, a mocked subject, a hard-coded expectation). Report only those gaps, one",
-    "finding per gap, naming the tag. Production code is absent on purpose; never report that."
+    "finding per gap, naming the tag. Production code is absent on purpose; never report that.",
+    "These tests are FROZEN once you pass them: nobody can fix them later, and the",
+    "implementation will be bent to fit them. So also report, as a gap, a test that:",
+    "- reaches its subject by reflection or by name (loading a class, finding a method) where a",
+    "  plain import or call would do: it compiles against nothing and hides a wrong signature;",
+    "- stubs or mocks something it never uses, or needs lenient mocking to pass;",
+    "- checks the test framework, the file system or the source text (that a function exists,",
+    "  that a file is there, that a file contains an import) and not the behaviour;",
+    "- can only pass if production code detects that it is under test."
   ].join("\n"),
   screen: "The tests leave an outcome unasserted, assert a detail, or could pass vacuously."
 })
@@ -199,6 +207,24 @@ export const redPhaseOf =
             ...review.issues.map((issue) => `- ${issue.title}: ${issue.description}`)
           ].join("\n")
         )
+        // Read once more before they are frozen (ADR 0064): a test nobody
+        // can change later gets a second look, and one more fix.
+        const again = yield* reviewWith(
+          reviewer,
+          events,
+          redTestsLens,
+          `red tests: ${story.title}`,
+          yield* git.diffAll
+        )
+        if (!again.isClean) {
+          yield* chat.ask(
+            [
+              "The reviewer read your tests again and these gaps are still there. These tests are",
+              "frozen after this turn, so fix every one now (still no production code):",
+              ...again.issues.map((issue) => `- ${issue.title}: ${issue.description}`)
+            ].join("\n")
+          )
+        }
       }
 
       const check = Effect.gen(function* () {

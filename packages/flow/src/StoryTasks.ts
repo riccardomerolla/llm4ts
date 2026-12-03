@@ -1,4 +1,5 @@
 // @internal: a story's task run beside its held coder, for Stories
+import { refreezeReleased, stillFrozen } from "./StoryRedTests.ts"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import { Plan, Task } from "./Plan.ts"
@@ -441,7 +442,7 @@ export const runStoryTasks = Effect.fnUntraced(function* (deps: StoryTasksDeps) 
     )
   }
 
-  const frozenTests = (yield* Ref.get(redTests))?.frozen ?? []
+  const frozenTests = stillFrozen(yield* Ref.get(redTests))
   const planTasks = options.planTasks ?? defaultPlanTasks
   // Taken after catch-up and setup: the code as the first task finds it.
   const startingCode = yield* startingCodeOf(
@@ -551,6 +552,35 @@ export const runStoryTasks = Effect.fnUntraced(function* (deps: StoryTasksDeps) 
     )
   }
   yield* guarded(implementTasks, implementTasks)
+  // Tests released for a rewrite (ADR 0064) are frozen again now that the
+  // tasks that could rewrite them are done; one that stopped naming a
+  // criterion it named before fails the story.
+  const held = yield* Ref.get(redTests)
+  if (held !== undefined && (held.released ?? []).length > 0) {
+    const refrozen = yield* refreezeReleased(
+      {
+        files,
+        stateDir: options.stateDir,
+        story,
+        worktree: state.worktree,
+        checkpoint: git.checkpoint
+      },
+      held
+    )
+    if (refrozen._tag === "Dropped") {
+      return yield* failed(
+        story,
+        "red-phase",
+        `a released red test no longer names ${refrozen.tags.join(", ")}: a rewrite may change how a test checks an outcome, never stop checking it`
+      )
+    }
+    yield* Ref.set(redTests, refrozen.red)
+    yield* lane.publish(
+      Info.make({
+        message: `story ${story.id}: ${refrozen.paths.length} released red test(s) frozen again: ${refrozen.paths.join(", ")}`
+      })
+    )
+  }
   // Tasks merged in from beside the held coder were each green alone: the
   // story's gates now run on them together, and red goes back to the
   // story's coder as a revision, as a red epic merge does (ADR 0034).

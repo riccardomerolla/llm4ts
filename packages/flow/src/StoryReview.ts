@@ -5,6 +5,7 @@
  * and the rescue turn. Returns the judge's note and what was deferred;
  * fails with `StoryFailed` when the story does not clear.
  */
+import { stillFrozen } from "./StoryRedTests.ts"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
@@ -183,7 +184,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
         ...judgeRecheckLead(prior),
         // No fix can change the red tests: the story is not judged on how
         // they are written.
-        ...frozenTestsLead((yield* redTests)?.frozen ?? []),
+        ...frozenTestsLead(stillFrozen(yield* redTests)),
         ...(evidenceNotes.length === 0
           ? []
           : [
@@ -320,7 +321,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
         lane,
         `story ${story.id}: rescue`,
         Effect.flatMap(makeChat(rescuer, { system, events, agent: "rescuer" }), (chat) =>
-          chat.ask(rescuePrompt(story, why, standing, red?.frozen ?? []))
+          chat.ask(rescuePrompt(story, why, standing, stillFrozen(red)))
         )
       )
       // The rescue may not change a frozen red test either (ADR 0053). One it
@@ -331,7 +332,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
           ...(yield* git.changedFilesVsBase(red.commit)),
           ...(yield* git.uncommittedFiles)
         ])
-        const changed = red.frozen.filter((path) => touched.has(path))
+        const changed = stillFrozen(red).filter((path) => touched.has(path))
         if (changed.length > 0) {
           yield* git.restorePaths(red.commit, changed)
           yield* lane.publish(

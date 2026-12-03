@@ -8,31 +8,18 @@ import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import * as Option from "effect/Option"
-import { ReviewIssue, ReviewResult } from "./ReviewModel.ts"
-import { makePlanStore, loadVersioned, saveVersioned } from "./Persistence.ts"
-import { type TokenUsage } from "@llm4ts/core/Models"
-import { BoardItem, eventedBoard } from "./BoardSync.ts"
-import { type FlowContextShape } from "./FlowContext.ts"
-import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
+import { releaseFrozenTests, stillFrozen } from "./StoryRedTests.ts"
+import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Info } from "./FlowEvents.ts"
-import { enforcePerimeter } from "./Perimeter.ts"
-import { stage } from "./PlanExecution.ts"
-import { type ReviewResult as ReviewResultType } from "./Review.ts"
-import { makeEvidenceCheck, runStoryTasks } from "./StoryTasks.ts"
-import { scheduleStories } from "./StoryScheduler.ts"
-import { makeStoryWorkspace } from "./StoryWorkspace.ts"
-import { makeStoryIntegration } from "./StoryIntegration.ts"
-import { makeStoryGates } from "./StoryGates.ts"
-import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
-import { resolveStoryServices, type StoriesInput } from "./StoryServices.ts"
-import { StorySupervisor, supervisorTasks } from "./StorySupervisor.ts"
-import { Plan, Task } from "./Plan.ts"
 import {
+  RedTests,
+  RedTestsVersion,
+  redTestsPath,
+  StoryState,
+  StoryStateVersion,
   reviewStatePath,
   StoryTuning,
   withTuning,
-  StoryStateVersion,
-  StoryState,
   EpicReportVersion,
   StoryOutcome,
   EpicReport,
@@ -45,6 +32,23 @@ import {
   type Interruption,
   type Completion
 } from "./StoriesModel.ts"
+import { ReviewIssue, ReviewResult } from "./ReviewModel.ts"
+import { type TokenUsage } from "@llm4ts/core/Models"
+import { BoardItem, eventedBoard } from "./BoardSync.ts"
+import { type FlowContextShape } from "./FlowContext.ts"
+import { describeFlowError, rosterExhaustedPrefix, type FlowError } from "./FlowError.ts"
+import { enforcePerimeter } from "./Perimeter.ts"
+import { stage } from "./PlanExecution.ts"
+import { type ReviewResult as ReviewResultType } from "./Review.ts"
+import { makeEvidenceCheck, runStoryTasks } from "./StoryTasks.ts"
+import { scheduleStories } from "./StoryScheduler.ts"
+import { makeStoryWorkspace } from "./StoryWorkspace.ts"
+import { makeStoryIntegration } from "./StoryIntegration.ts"
+import { makeStoryGates } from "./StoryGates.ts"
+import { makeStoryTurns, seatStory, setUpWorktree } from "./StoryTurns.ts"
+import { resolveStoryServices, type StoriesInput } from "./StoryServices.ts"
+import { StorySupervisor, supervisorTasks } from "./StorySupervisor.ts"
+import { Plan, Task } from "./Plan.ts"
 import { reviewStoryBranch } from "./StoryReview.ts"
 import { storyReviewPolicyOf } from "./StoryReviewPolicy.ts"
 import { topologicalWaves, validateStoryPlan, type Story } from "./StoryPlan.ts"
@@ -64,6 +68,7 @@ export {
   StoryWorktreeSetupLive
 } from "./StoryServices.ts"
 export type { StoriesInput } from "./StoryServices.ts"
+export { releaseFrozenTests, stillFrozen } from "./StoryRedTests.ts"
 export {
   StorySupervisor,
   StorySupervisorLive,
@@ -550,6 +555,11 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     supervisor,
     findingsOf: (story) =>
       Effect.map(files.read(findingsPath(story)), (text) => (text ?? "").slice(-12_000)),
+    frozenOf: (story) =>
+      Effect.map(
+        loadVersioned(files, redTestsPath(options.stateDir, story.id), RedTestsVersion, RedTests),
+        stillFrozen
+      ),
     // The supervisor's tasks go on the story's own plan, like a revision's,
     // and what the story review remembered no longer holds.
     supervise: (story, decided) =>
@@ -559,11 +569,30 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
         if (current === undefined) {
           return false
         }
+        // Red tests it released (ADR 0064): the retry may rewrite them.
+        const stored = yield* loadVersioned(files, statePath(story), StoryStateVersion, StoryState)
+        const released =
+          decided.unfreeze === undefined || decided.unfreeze.length === 0 || stored === undefined
+            ? []
+            : yield* releaseFrozenTests(
+                { files, stateDir: options.stateDir, story, worktree: stored.worktree },
+                decided.unfreeze
+              )
+        if (released.length > 0) {
+          yield* laneOf(story).publish(
+            Info.make({
+              message: `story ${story.id}: the supervisor released ${released.length} frozen red test(s) for a rewrite: ${released.join(", ")}`
+            })
+          )
+        }
         yield* store.save(
           planPath(story),
           Plan.make({
             ...current,
-            tasks: [...current.tasks, ...supervisorTasks(decided).map((task) => Task.make(task))]
+            tasks: [
+              ...current.tasks,
+              ...supervisorTasks(decided, released).map((task) => Task.make(task))
+            ]
           })
         )
         yield* files.remove(reviewStatePath(options.stateDir, story.id))

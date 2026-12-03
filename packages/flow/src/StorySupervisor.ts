@@ -4,8 +4,9 @@
  * and judge see one story; the supervisor sees the epic. When a story fails
  * it says what to add to that story's plan before one retry, and when a
  * story's review is not converging it gives the next fix turn one note.
- * It never changes the story plan itself, a test, or a rule: tasks and
- * advice only.
+ * It never changes the story plan itself or a rule. It may release a red
+ * test the red phase froze, when the test is what is wrong (ADR 0064): the
+ * retry may then rewrite it, and it is frozen again afterwards.
  */
 import * as Context from "effect/Context"
 import type * as Effect from "effect/Effect"
@@ -30,8 +31,14 @@ export class SupervisorPlan extends Schema.Class<SupervisorPlan>("SupervisorPlan
   /** What the retry's coder should know that the story alone does not show. */
   advice: Schema.String,
   /**
-   * Set when the story cannot be fixed inside it (a frozen test that is
-   * wrong, a contract another story owns): what a person has to decide.
+   * Frozen red tests the retry may rewrite (ADR 0064), by path: only when
+   * the test itself is what is wrong. Each must keep naming the acceptance
+   * criteria it names, and is frozen again when the retry's tasks finish.
+   */
+  unfreeze: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Set when the story cannot be fixed inside it (a contract another story
+   * owns, a plan that is wrong): what a person has to decide.
    */
   needsPerson: Schema.optionalKey(Schema.String)
 }) {}
@@ -50,6 +57,8 @@ export interface SupervisedFailure {
   readonly kind: StoryFailureKind | undefined
   /** The tail of the story's findings log: review rounds, judge verdicts, gate failures. */
   readonly findings: string
+  /** The red tests the story may not change: what `unfreeze` can release. */
+  readonly frozenTests: ReadonlyArray<string>
   readonly epic: ReadonlyArray<EpicStanding>
 }
 
@@ -86,7 +95,9 @@ export const supervisedRetriesPerRun = (stories: number): number =>
 
 /** The tasks as they go on the story's plan: titled as the supervisor's, the advice with each. */
 export const supervisorTasks = (
-  plan: SupervisorPlan
+  plan: SupervisorPlan,
+  /** The frozen tests this retry may rewrite: the ones the supervisor released. */
+  released: ReadonlyArray<string> = []
 ): ReadonlyArray<{ readonly title: string; readonly description: string }> =>
   plan.tasks.map((task, index) => ({
     title: `Supervisor ${index + 1}: ${task.title}`,
@@ -96,6 +107,14 @@ export const supervisorTasks = (
         ? []
         : ["", "From the epic's supervisor, who sees every story:", plan.advice.trim()]),
       "",
-      "Stay inside your owned paths, weaken no test, and leave a frozen red test as it is."
+      ...(released.length === 0
+        ? ["Stay inside your owned paths, weaken no test, and leave a frozen red test as it is."]
+        : [
+            "The supervisor released these red tests for a rewrite; you may change them now:",
+            ...released.map((path) => `- ${path}`),
+            "Keep every `[story#n]` tag they carry in a test name: a rewrite may change how an",
+            "outcome is checked, never stop checking it. They are frozen again when your tasks",
+            "finish. Stay inside your owned paths and leave every other frozen test as it is."
+          ])
     ].join("\n")
   }))

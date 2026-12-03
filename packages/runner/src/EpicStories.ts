@@ -1,13 +1,35 @@
 // Shared core of the epic-stories flow (ADR 0013): the operator flags, the
 // story-plan generator prompt and schema, the story judge, the gate runner,
 // and seat selection. The executor itself is `@llm4ts/flow/Stories`.
-import { storySupervisor } from "./EpicStoriesSupervisor.ts"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as Clock from "effect/Clock"
 import * as Console from "effect/Console"
+import {
+  judgeVerdictPath,
+  releaseFrozenTests,
+  reviewStatePath,
+  StoryState,
+  StoryStateVersion,
+  type EpicReport,
+  StoryTuning,
+  type StoryTuningShape,
+  storiesOptions,
+  implementStoriesFlow,
+  type StoriesOptions,
+  type StorySeats,
+  StoryGateRunnerLive,
+  StoryJudgeLive,
+  StoryTestGateLive,
+  StoryWorktreeSetupLive,
+  StorySupervisorLive
+} from "@llm4ts/flow/Stories"
+import { loadVersioned, makePlanStore, type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
+import { Plan, Task } from "@llm4ts/flow/Plan"
+import { settingValue, settingGiven } from "@llm4ts/flow/Settings"
+import { storySupervisor } from "./EpicStoriesSupervisor.ts"
 import { ProcessExecutor, type ProcessExecutorShape } from "@llm4ts/core/ProcessExecutor"
 import { builtinSpecs, toolBrief } from "./Tools.ts"
 import { readdir, readFile, stat, writeFile } from "node:fs/promises"
@@ -30,23 +52,7 @@ import { statusPaths, type GitToolShape } from "@llm4ts/flow/GitTool"
 import { TranscriptEntry } from "@llm4ts/flow/Transcript"
 import { runAction } from "@llm4ts/flow/RefineRound"
 import { EpicRun, appendEpicRun, readEpicRuns } from "@llm4ts/flow/EpicRuns"
-import { type PlainFileStoreShape } from "@llm4ts/flow/Persistence"
-import {
-  type EpicReport,
-  StoryTuning,
-  type StoryTuningShape,
-  storiesOptions,
-  implementStoriesFlow,
-  type StoriesOptions,
-  type StorySeats,
-  StoryGateRunnerLive,
-  StoryJudgeLive,
-  StoryTestGateLive,
-  StoryWorktreeSetupLive,
-  StorySupervisorLive
-} from "@llm4ts/flow/Stories"
 import { compactGateArtifacts, gatesIn, type GateRunOptions } from "@llm4ts/flow/Gates"
-import { settingGiven } from "@llm4ts/flow/Settings"
 import { loadTranscript, nodeTranscriptFiles } from "./Transcripts.ts"
 import { type StoryPlan, makeStoryPlanStore, validateStoryPlan } from "@llm4ts/flow/StoryPlan"
 import { defaultOrientationChars, orientationChars, orientationOf } from "@llm4ts/flow/Orientation"
@@ -111,12 +117,6 @@ import {
   testGateCommand,
   type EpicGateCommands
 } from "./EpicStoriesGates.ts"
-export {
-  storySupervisor,
-  supervisorFailurePrompt,
-  supervisorPlanJsonSchema,
-  supervisorStallPrompt
-} from "./EpicStoriesSupervisor.ts"
 import { judgeStory } from "./EpicStoriesJudge.ts"
 import {
   epicIdFor,
@@ -139,6 +139,12 @@ import {
   setupIn,
   worktreeSetupCommand
 } from "./EpicStoriesSetup.ts"
+export {
+  storySupervisor,
+  supervisorFailurePrompt,
+  supervisorPlanJsonSchema,
+  supervisorStallPrompt
+} from "./EpicStoriesSupervisor.ts"
 
 export {
   storySizeOf,
@@ -590,6 +596,8 @@ export interface EpicSettings {
   readonly deferring: boolean
   /** `--story-size` or `LLM4TS_STORY_SIZE` (ADR 0063). */
   readonly storySize: StorySize
+  /** `LLM4TS_SUPERVISOR_UNFREEZE`: the supervisor may release a frozen red test (ADR 0064). */
+  readonly supervisorUnfreeze: boolean
   readonly estimate: ReturnType<typeof estimatedUsageOptionsFromEnv>
   /** Characters of a diff the judge reads. */
   readonly contextBudget: number
@@ -621,6 +629,7 @@ export const epicSettingsOf = (
     environment,
     deferring,
     storySize: storySizeOf(flags.storySize, environment),
+    supervisorUnfreeze: settingValue("LLM4TS_SUPERVISOR_UNFREEZE", environment),
     estimate: estimatedUsageOptionsFromEnv(environment),
     contextBudget: budget(environment),
     gateRun: gateRunOptions(environment),
@@ -948,6 +957,73 @@ const landFinishedEpic = Effect.fnUntraced(function* (
 })
 
 /**
+ * `--unfreeze <story>` (ADR 0064): a person's decision that a story's red
+ * tests are what is wrong. They are released, the story gets a task to
+ * rewrite them, and what its review and judge remembered is dropped, so the
+ * run that follows takes the story up again.
+ */
+const unfreezeStory = Effect.fnUntraced(function* (run: EpicProgram, unit: EpicUnit, id: string) {
+  const { files, events } = run
+  const story = unit.plan.story(id)
+  if (story === undefined) {
+    return yield* ScriptUsage.make({
+      message: `--unfreeze: no story '${id}' in this plan (${unit.plan.stories.map((item) => item.id).join(", ")})`
+    })
+  }
+  const stored = yield* loadVersioned(
+    files,
+    join(unit.stateDir, `stories/${story.id}.json`),
+    StoryStateVersion,
+    StoryState
+  )
+  const released =
+    stored === undefined
+      ? []
+      : yield* releaseFrozenTests(
+          { files, stateDir: unit.stateDir, story, worktree: stored.worktree },
+          "all"
+        )
+  if (released.length === 0) {
+    yield* events.publish(
+      Info.make({ message: `--unfreeze: story ${story.id} has no frozen red tests to release` })
+    )
+    return
+  }
+  const store = makePlanStore(files)
+  const planPath = join(unit.stateDir, `stories/${story.id}.plan.md`)
+  const tasks = yield* store.load(planPath)
+  if (tasks !== undefined) {
+    yield* store.save(
+      planPath,
+      Plan.make({
+        ...tasks,
+        tasks: [
+          ...tasks.tasks,
+          Task.make({
+            title: "Rewrite the released red tests",
+            description: [
+              "A person released these red tests because they are what is wrong; you may change them now:",
+              ...released.map((path) => `- ${path}`),
+              "Rewrite them to check the same outcomes directly: no reflection to reach the subject, no",
+              "stub that is never used, no test of the test framework. Keep every `[story#n]` tag they",
+              "carry in a test name. Then remove anything the production code did only to satisfy the",
+              "old tests. They are frozen again when your tasks finish."
+            ].join("\n")
+          })
+        ]
+      })
+    )
+  }
+  yield* files.remove(reviewStatePath(unit.stateDir, story.id))
+  yield* files.remove(judgeVerdictPath(unit.stateDir, story.id))
+  yield* events.publish(
+    Info.make({
+      message: `--unfreeze: story ${story.id}: released ${released.length} frozen red test(s) for a rewrite: ${released.join(", ")}`
+    })
+  )
+})
+
+/**
  * The executor for this run, ready to work on a unit (the epic's plan or a
  * refine round): its seats, gates, judge and scheduling, from the run's
  * settings and the flow's policy.
@@ -1159,7 +1235,8 @@ const unitRunner = Effect.fnUntraced(function* (
                   // A judge's seat: it reads, and is the stronger model of the run.
                   seat: context.roster?.forRole("judge") ?? context.judge ?? reasoningMeter.service,
                   events,
-                  plan: work.plan
+                  plan: work.plan,
+                  mayUnfreeze: settings.supervisorUnfreeze
                 })
               ),
           options.storyJudge === undefined
@@ -1553,6 +1630,9 @@ export const runEpicStories = (options: EpicStoriesOptions) =>
           }
           if (flags.land !== undefined) {
             return yield* landFinishedEpic(run, flags.land, commands)
+          }
+          if (flags.unfreeze !== undefined) {
+            yield* unfreezeStory(run, unit, flags.unfreeze)
           }
           const runner = yield* unitRunner(run, { commands, resolvedGates })
           const { deferring, runUnit, summarize, unfinished, unitContext } = runner

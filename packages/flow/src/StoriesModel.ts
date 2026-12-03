@@ -99,7 +99,14 @@ export class RedTests extends Schema.Class<RedTests>("RedTests")({
   frozen: Schema.Array(Schema.String),
   commit: Schema.String,
   /** Criteria the red phase could not prove red, each with why: parked for the operator. */
-  parked: Schema.Array(Schema.String)
+  parked: Schema.Array(Schema.String),
+  /**
+   * Frozen tests released for a rewrite (ADR 0064), each with the criterion
+   * tags it carried: frozen again when the story's next tasks finish.
+   */
+  released: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ path: Schema.String, tags: Schema.Array(Schema.String) }))
+  )
 }) {}
 
 /** What a red phase answers: the test paths to freeze and the criteria it parked. */

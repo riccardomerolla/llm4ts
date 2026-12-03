@@ -2941,6 +2941,65 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
       })
     )
 
+    it.effect("it may release a frozen red test for the retry, which freezes it again", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const frozen = "src/features/a/a.test.ts"
+        const seen: Array<SupervisedFailure> = []
+        const supervised = yield* Ref.make(false)
+        const { context, options } = yield* storyRun(lensSeat({}, prompts), {
+          reviewRounds: 1,
+          redPhase: () => Effect.succeed({ frozen: [frozen], parked: [] }),
+          judge: () =>
+            Effect.map(Ref.get(supervised), (done) => (done ? clean : red("the test is a hack")))
+        })
+        const events = yield* makeCollectingFlowEvents
+        const report = yield* implementStoriesFlow({ ...context, events }, options).pipe(
+          Effect.provide(
+            StorySupervisorLive({
+              onFailure: (failure) =>
+                Effect.as(
+                  Effect.andThen(
+                    Effect.sync(() => seen.push(failure)),
+                    Ref.set(supervised, true)
+                  ),
+                  SupervisorPlan.make({
+                    diagnosis: "the red test reaches its subject by reflection",
+                    tasks: [{ title: "rewrite the test", description: "Import the class." }],
+                    advice: "",
+                    // A path that is not one of the story's frozen tests is ignored.
+                    unfreeze: [frozen, "src/features/b/b.test.ts"]
+                  })
+                ),
+              onStalledReview: () => Effect.succeed(undefined)
+            })
+          )
+        )
+        assert.strictEqual(report.stories[0]?.status, "done")
+        // It was shown what it could release.
+        assert.deepStrictEqual(seen[0]?.frozenTests, [frozen])
+        const tasks = yield* options.files.read("/repo/.llm4ts/epics/single/stories/a.plan.md")
+        assert.include(tasks ?? "", "The supervisor released these red tests for a rewrite")
+        assert.include(tasks ?? "", `- ${frozen}`)
+        assert.notInclude(tasks ?? "", "b.test.ts")
+        const messages = (yield* events.recorded).flatMap((event) =>
+          event._tag === "Info" ? [event.message] : []
+        )
+        assert.isTrue(
+          messages.some((message) =>
+            message.includes("the supervisor released 1 frozen red test(s) for a rewrite")
+          )
+        )
+        assert.isTrue(
+          messages.some((message) => message.includes("1 released red test(s) frozen again"))
+        )
+        // Frozen again once the retry's tasks finished: nothing is left released.
+        const redFile = yield* options.files.read(redTestsPath(options.stateDir, "a"))
+        assert.include(redFile ?? "", frozen)
+        assert.notInclude(redFile ?? "", "released")
+      })
+    )
+
     it.effect("a story is sent back once: the second failure stands", () =>
       Effect.gen(function* () {
         const prompts = yield* Ref.make<ReadonlyArray<string>>([])

@@ -10,7 +10,7 @@ import { ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
 import type { StorySeats } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan } from "@llm4ts/flow/StoryPlan"
 import { generateStoryPlan, testOnlyStories, type EpicUnitContext } from "../lib/epic-stories.ts"
-import { evidenceAt, needsRedPhase, storiesTestFirst } from "../lib/red-phase.ts"
+import { evidenceAt, needsRedPhase, redTestsLens, storiesTestFirst } from "../lib/red-phase.ts"
 import { makeFakeProcessExecutor } from "@llm4ts/core/ProcessExecutor"
 import { idleContext, idleGit, replying, scripted } from "./support.ts"
 
@@ -46,7 +46,12 @@ const recording = (turns: Ref.Ref<ReadonlyArray<string>>): LlmServiceShape => {
  * A story's checkout: `tests` is the test file's text (absent: none written),
  * `gate` the test gate's verdict (absent: the gates name no test command).
  */
-const setup = (options: { readonly tests?: string; readonly gate?: "red" | "green" }) =>
+const setup = (options: {
+  readonly tests?: string
+  readonly gate?: "red" | "green"
+  /** What the red-tests reviewer answers, in order; clean when absent. */
+  readonly reviews?: ReadonlyArray<unknown>
+}) =>
   Effect.gen(function* () {
     const memory = yield* makeMemoryPlainFileStore()
     const events = yield* makeCollectingFlowEvents
@@ -83,10 +88,12 @@ const setup = (options: { readonly tests?: string; readonly gate?: "red" | "gree
                 })
               )
     }
-    const reviewer = yield* scripted([
-      { issues: [], summary: "clean" },
-      { issues: [], summary: "clean" }
-    ])
+    const reviewer = yield* scripted(
+      options.reviews ?? [
+        { issues: [], summary: "clean" },
+        { issues: [], summary: "clean" }
+      ]
+    )
     const seats: StorySeats = {
       context: {
         ...idleContext(events),
@@ -191,6 +198,53 @@ describe("epic-stories red phase (ADR 0053)", () => {
       assert.isTrue(needsRedPhase(conto))
     })
   )
+})
+
+describe("the red tests are read twice before they are frozen (ADR 0064)", () => {
+  const gap = {
+    issues: [
+      {
+        severity: "Warning",
+        title: "[conto#1] reaches its subject by reflection",
+        description: "It loads the class by name; import it."
+      }
+    ],
+    summary: ""
+  }
+
+  it.effect("a gap still there after the fix gets one more turn", () =>
+    Effect.gen(function* () {
+      const { run, turns } = yield* setup({
+        tests: 'it("[conto#1] a", () => {})\nit("[conto#2] b", () => {})',
+        gate: "red",
+        reviews: [gap, gap]
+      })
+      yield* run()
+      const asked = yield* Ref.get(turns)
+      assert.strictEqual(asked.length, 3)
+      assert.include(asked[1] ?? "", "A reviewer read your tests.")
+      assert.include(asked[2] ?? "", "read your tests again")
+      assert.include(asked[2] ?? "", "reaches its subject by reflection")
+    })
+  )
+
+  it.effect("a fix the second reading accepts ends there", () =>
+    Effect.gen(function* () {
+      const { run, turns } = yield* setup({
+        tests: 'it("[conto#1] a", () => {})\nit("[conto#2] b", () => {})',
+        gate: "red",
+        reviews: [gap, { issues: [], summary: "clean" }]
+      })
+      yield* run()
+      assert.strictEqual((yield* Ref.get(turns)).length, 2)
+    })
+  )
+
+  it("the reviewer is told what a frozen test must never be", () => {
+    assert.include(redTestsLens.systemPrompt, "reaches its subject by reflection")
+    assert.include(redTestsLens.systemPrompt, "stubs or mocks something it never uses")
+    assert.include(redTestsLens.systemPrompt, "detects that it is under test")
+  })
 })
 
 describe("per-criterion evidence runs through the unit's process executor", () => {

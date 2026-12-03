@@ -30,6 +30,7 @@ export const supervisorPlanJsonSchema: JsonSchema = {
       }
     },
     advice: { type: "string" },
+    unfreeze: { type: "array", items: { type: "string" } },
     needsPerson: { type: "string" }
   },
   required: ["diagnosis", "tasks", "advice"]
@@ -44,7 +45,12 @@ const epicLines = (failure: SupervisedFailure): ReadonlyArray<string> =>
   )
 
 /** What the supervisor is asked about a failed story. */
-export const supervisorFailurePrompt = (failure: SupervisedFailure, plan: StoryPlan): string => {
+export const supervisorFailurePrompt = (
+  failure: SupervisedFailure,
+  plan: StoryPlan,
+  /** Whether it may release a frozen red test (ADR 0064). */
+  mayUnfreeze = true
+): string => {
   const story = failure.story
   const dependencies = dependenciesOf(plan, story.id).flatMap((id) => {
     const dependency = plan.story(id)
@@ -63,9 +69,24 @@ export const supervisorFailurePrompt = (failure: SupervisedFailure, plan: StoryP
     "  small, checkable change inside the story's owned paths, described by its outcome.",
     "- Use what the story's coder could not see: what other stories provide, what failed the",
     "  same way elsewhere, what the findings keep repeating.",
-    "- You cannot change the story plan, another story's files, a test frozen by the red phase,",
-    "  or a review rule. If the story can only succeed by changing one of those, give no tasks",
-    "  and say in `needsPerson` what a person has to decide.",
+    ...(mayUnfreeze && failure.frozenTests.length > 0
+      ? [
+          "- The story's red tests were written before its code and are frozen: its coder cannot",
+          "  change them. You may release one, by listing its path in `unfreeze`, ONLY when the",
+          "  test itself is what is wrong: it reaches its subject by reflection, stubs what it",
+          "  never uses, tests the test framework, or forced a hack into production code to pass.",
+          "  Then give a task that rewrites that test to check the same outcomes directly, and a",
+          "  task that removes what the production code did to satisfy the old test. Never",
+          "  release a test because the implementation fails it.",
+          "- You cannot change the story plan, another story's files or a review rule. If the",
+          "  story can only succeed by changing one of those, give no tasks and say in",
+          "  `needsPerson` what a person has to decide."
+        ]
+      : [
+          "- You cannot change the story plan, another story's files, a test frozen by the red",
+          "  phase, or a review rule. If the story can only succeed by changing one of those,",
+          "  give no tasks and say in `needsPerson` what a person has to decide."
+        ]),
     "- If another attempt would repeat the same failure, give no tasks. A wasted retry costs",
     "  more than a failed story.",
     "",
@@ -75,6 +96,9 @@ export const supervisorFailurePrompt = (failure: SupervisedFailure, plan: StoryP
       ? []
       : ["Done when:", ...story.acceptance.map((line) => `- ${line}`)]),
     `Owned paths: ${story.owned.join(", ")}`,
+    ...(failure.frozenTests.length === 0
+      ? []
+      : ["Frozen red tests:", ...failure.frozenTests.map((path) => `- ${path}`)]),
     ...(dependencies.length === 0 ? [] : ["Depends on:", ...dependencies]),
     "",
     `It failed${failure.kind === undefined ? "" : ` (${failure.kind})`}: ${failure.reason}`,
@@ -86,7 +110,7 @@ export const supervisorFailurePrompt = (failure: SupervisedFailure, plan: StoryP
     failure.findings.trim().length === 0 ? "(empty)" : failure.findings,
     "",
     "Respond only with JSON:",
-    '{"diagnosis":"...","tasks":[{"title":"...","description":"..."}],"advice":"...","needsPerson":"..."}'
+    '{"diagnosis":"...","tasks":[{"title":"...","description":"..."}],"advice":"...","unfreeze":["..."],"needsPerson":"..."}'
   ].join("\n")
 }
 
@@ -119,14 +143,28 @@ export const storySupervisor = (deps: {
   readonly seat: LlmServiceShape
   readonly events: FlowEventsShape
   readonly plan: StoryPlan
+  /** Whether it may release a frozen red test (ADR 0064); default true. */
+  readonly mayUnfreeze?: boolean
 }): StorySupervisorShape => ({
   onFailure: (failure) =>
-    structuredAndPublish(
-      deps.seat,
-      deps.events,
-      supervisorFailurePrompt(failure, deps.plan),
-      SupervisorPlan,
-      supervisorPlanJsonSchema
+    Effect.map(
+      structuredAndPublish(
+        deps.seat,
+        deps.events,
+        supervisorFailurePrompt(failure, deps.plan, deps.mayUnfreeze !== false),
+        SupervisorPlan,
+        supervisorPlanJsonSchema
+      ),
+      // A supervisor without the power releases nothing, whatever it answered.
+      (answer) =>
+        deps.mayUnfreeze === false && answer.unfreeze !== undefined
+          ? SupervisorPlan.make({
+              diagnosis: answer.diagnosis,
+              tasks: answer.tasks,
+              advice: answer.advice,
+              ...(answer.needsPerson === undefined ? {} : { needsPerson: answer.needsPerson })
+            })
+          : answer
     ),
   onStalledReview: (stall) =>
     Effect.map(

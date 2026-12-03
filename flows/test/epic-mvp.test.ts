@@ -289,7 +289,7 @@ describe("epic-mvp plan", () => {
 })
 
 describe("epic-mvp red phase", () => {
-  it.effect("tests reviewed once, proved red, frozen; an already-green outcome is parked", () =>
+  it.effect("tests reviewed, proved red, frozen; an already-green outcome is parked", () =>
     Effect.gen(function* () {
       const { unit, memory, collected } = yield* makeUnit(
         Effect.succeed(junit([["[conto#1] shows the balance", true]]))
@@ -316,10 +316,12 @@ describe("epic-mvp red phase", () => {
       assert.deepStrictEqual(red.frozen, ["src/conto/conto.test.ts"])
       assert.strictEqual(red.parked.length, 1)
       assert.include(red.parked[0] ?? "", "[conto#1]")
+      // This reviewer never accepts the tests: read twice, fixed twice, then frozen (ADR 0064).
       const asked = yield* Ref.get(turns)
-      assert.strictEqual(asked.length, 2)
+      assert.strictEqual(asked.length, 3)
       assert.include(asked[0] ?? "", "MUST FAIL now")
       assert.include(asked[1] ?? "", "asserts nothing")
+      assert.include(asked[2] ?? "", "read your tests again")
       const checked = (yield* collected.recorded).flatMap((event) =>
         event._tag === "CriterionChecked" ? [`${event.tag}:${event.status}`] : []
       )

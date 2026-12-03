@@ -387,10 +387,18 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   story's findings against the epic's state, adds `Supervisor n` tasks and
   advice to the story's plan, and the story is retried once before its
   dependents are put on hold. When a review round leaves as many findings
-  as the one before, its note opens the next fix turn. It adds tasks and
-  advice only: it never changes the story plan, a frozen test or a rule,
-  and when a story needs one of those it says what you have to decide, on
-  the story's failure reason.
+  as the one before, its note opens the next fix turn. It never changes the story plan or a rule; when a story
+  needs that, it says what you have to decide, on the story's failure
+  reason.
+- A red test that is itself wrong can be released for a rewrite (ADR
+  0064). The supervisor does it on a retry when the frozen test is the
+  problem (it reaches its subject by reflection, stubs what it never uses,
+  forced a hack into production code); `LLM4TS_SUPERVISOR_UNFREEZE=off`
+  takes that power away. `--unfreeze <story>` is the same decision made by
+  you: it releases that story's frozen tests, adds a task to rewrite them
+  and takes the story up again. A released test must keep naming every
+  acceptance criterion it named, and is frozen again when the story's
+  tasks finish.
 - `--review-rounds <n>` (or `--judge-rounds`, or `LLM4TS_JUDGE_ROUNDS`; the
   flag wins; default 3) bounds the story review. With `--review-at task` it
   keeps its old meaning: judge attempts per story (default 2), each but the

@@ -30,6 +30,8 @@ export interface EpicArgs {
   readonly taskConcurrency: number | undefined
   /** `--story-size <small|normal>`: how big the planner makes a story (ADR 0063). */
   readonly storySize: "small" | "normal" | undefined
+  /** `--unfreeze <story>`: release that story's frozen red tests for a rewrite (ADR 0064). */
+  readonly unfreeze: string | undefined
   /** `--land[=branch]`: land the finished epic on that branch (default main) and stop. */
   readonly land: string | undefined
   /** `--keep-worktrees`: after landing, keep the story worktrees and branches. */
@@ -86,6 +88,9 @@ export const epicUsage = [
   "  --no-rescue         fail a story its last review round leaves open; by default the",
   "                      judge's agent first takes the coder's seat for one rescue turn, then",
   "                      the gates and the judge decide (ADR 0054). LLM4TS_RESCUE=off sets it",
+  "  --unfreeze <story>  release that story's frozen red tests: its coder gets a task to rewrite",
+  "                      them, keeping every criterion they name, and they are frozen again",
+  "                      when its tasks finish. For a red test that is itself wrong (ADR 0064)",
   "  --no-supervisor     leave a failed story failed; by default a supervisor reads it against",
   "                      the whole epic, adds tasks and advice to its plan and retries it once,",
   "                      and advises a review that is not converging (ADR 0063).",
@@ -147,6 +152,7 @@ type Valued = {
       | "reviewAt"
       | "judgeRounds"
       | "storySize"
+      | "unfreeze"
   ]: {
     readonly names: ReadonlyArray<string>
     readonly read: (raw: string | undefined, name: string) => Reading<NonNullable<EpicArgs[K]>>
@@ -164,6 +170,13 @@ const valued: Valued = {
   },
   concurrency: { names: ["--concurrency"], read: integer(1, "positive", false) },
   taskConcurrency: { names: ["--task-concurrency"], read: integer(1, "positive", true) },
+  unfreeze: {
+    names: ["--unfreeze"],
+    read: (raw) =>
+      raw === undefined || raw.trim().length === 0 || raw.startsWith("--")
+        ? refused("--unfreeze needs a story id")
+        : read(raw.trim())
+  },
   storySize: {
     names: ["--story-size"],
     read: (raw) =>
@@ -186,6 +199,7 @@ const valuedKeys = [
   "concurrency",
   "taskConcurrency",
   "storySize",
+  "unfreeze",
   "mergeRevisions",
   "reviewAt",
   "judgeRounds"
@@ -232,6 +246,7 @@ const epicFlags = {
   concurrency: Flag.String("concurrency").pipe(Flag.optional),
   taskConcurrency: Flag.String("task-concurrency").pipe(Flag.optional),
   storySize: Flag.String("story-size").pipe(Flag.optional),
+  unfreeze: Flag.String("unfreeze").pipe(Flag.optional),
   mergeRevisions: Flag.String("merge-revisions").pipe(Flag.optional),
   reviewAt: Flag.String("review-at").pipe(Flag.optional),
   judgeRounds: Flag.String("review-rounds").pipe(Flag.optional),
@@ -249,6 +264,7 @@ interface EpicFlagValues {
   readonly concurrency: Option.Option<string>
   readonly taskConcurrency: Option.Option<string>
   readonly storySize: Option.Option<string>
+  readonly unfreeze: Option.Option<string>
   readonly mergeRevisions: Option.Option<string>
   readonly reviewAt: Option.Option<string>
   readonly judgeRounds: Option.Option<string>
@@ -261,6 +277,7 @@ const commandName: Readonly<Record<(typeof valuedKeys)[number], string>> = {
   concurrency: "--concurrency",
   taskConcurrency: "--task-concurrency",
   storySize: "--story-size",
+  unfreeze: "--unfreeze",
   mergeRevisions: "--merge-revisions",
   reviewAt: "--review-at",
   judgeRounds: "--review-rounds"
@@ -357,6 +374,7 @@ export const parseEpicArgs = (argv: ReadonlyArray<string>): Effect.Effect<EpicAr
         mergeRevisions: valueOf("mergeRevisions", values.mergeRevisions),
         taskConcurrency: valueOf("taskConcurrency", values.taskConcurrency),
         storySize: valueOf("storySize", values.storySize),
+        unfreeze: valueOf("unfreeze", values.unfreeze),
         land: Option.getOrUndefined(values.land),
         keepWorktrees: values.keepWorktrees,
         list: values.list,

@@ -367,6 +367,13 @@ export const settings = {
     fallback: fallback.value(true, "on"),
     doc: "epic-stories has a supervisor read a failed story against the whole epic, add tasks and advice to its plan and retry it once, and advise a review that is not converging; off (or --no-supervisor) leaves a failed story failed."
   }),
+  LLM4TS_SUPERVISOR_UNFREEZE: setting({
+    group: "review",
+    scope: "project",
+    value: Value.toggle,
+    fallback: fallback.value(true, "on"),
+    doc: "The epic-stories supervisor may release a frozen red test for a rewrite when the test itself is what is wrong; the rewrite must keep naming its acceptance criteria and is frozen again. off leaves that decision to a person (--unfreeze)."
+  }),
   LLM4TS_RESCUE: setting({
     group: "review",
     scope: "project",

@@ -5,6 +5,7 @@
  * tests, the paths a side task owns, and the red tests frozen by the red
  * phase. Built once per story, with the baseline it is charged against.
  */
+import { stillFrozen } from "./StoryRedTests.ts"
 import type { PerimeterCheck } from "./Perimeter.ts"
 import type { PlainFileStoreShape } from "./Persistence.ts"
 import type { StoryWorkspace } from "./StoryWorkspace.ts"
@@ -125,7 +126,8 @@ export const makeStoryGates = Effect.fnUntraced(function* (deps: StoryGatesDeps)
                 ...(yield* where.changedFilesVsBase(red.commit)),
                 ...(yield* where.uncommittedFiles)
               ],
-              red.frozen
+              // A test released for a rewrite (ADR 0064) may change until it is frozen again.
+              stillFrozen(red)
             )
       return combined(
         combined(

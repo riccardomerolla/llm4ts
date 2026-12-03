@@ -911,6 +911,14 @@ describe("epic-stories flags and seats", () => {
     assert.strictEqual(storySizeOf("small", { LLM4TS_STORY_SIZE: "normal" }), "small")
     const flags = Effect.runSync(parseEpicArgs(["--story-size", "small", "an epic"]))
     assert.strictEqual(flags.storySize, "small")
+    assert.strictEqual(
+      Effect.runSync(parseEpicArgs(["--unfreeze", "conto", "an epic"])).unfreeze,
+      "conto"
+    )
+    assert.include(
+      Effect.runSync(Effect.flip(parseEpicArgs(["--unfreeze"]))).message,
+      "--unfreeze needs a story id"
+    )
     assert.include(
       Effect.runSync(Effect.flip(parseEpicArgs(["--story-size=tiny"]))).message,
       "--story-size takes small or normal"
@@ -978,6 +986,7 @@ describe("epic-stories flags and seats", () => {
         reason: "judge not cleared after 3 story review rounds",
         kind: "judge",
         findings: "## judge round 3 — not cleared",
+        frozenTests: ["src/screen/screen.test.ts"],
         epic: [
           { id: "contract", title: "Contract", status: "done" },
           { id: "screen", title: "Screen", status: "running" }
@@ -990,7 +999,24 @@ describe("epic-stories flags and seats", () => {
     assert.include(prompt, "- contract provides: AccountsContract")
     assert.include(prompt, "- screen (running) ← this story")
     assert.include(prompt, "## judge round 3 — not cleared")
-    assert.include(prompt, "a test frozen by the red phase")
+    assert.include(prompt, "Frozen red tests:\n- src/screen/screen.test.ts")
+    assert.include(prompt, "You may release one, by listing its path in `unfreeze`")
+    assert.include(prompt, "Never\n  release a test because the implementation fails it.")
+    // Without the power, a frozen test is still off limits and a person decides.
+    const bound = supervisorFailurePrompt(
+      {
+        story: second,
+        reason: "failed",
+        kind: "judge",
+        findings: "",
+        frozenTests: ["src/screen/screen.test.ts"],
+        epic: []
+      },
+      plan,
+      false
+    )
+    assert.include(bound, "a test frozen by the red")
+    assert.notInclude(bound, "`unfreeze`")
     const stall = supervisorStallPrompt({ story: second, round: 2, findings: "- slow" }, plan)
     assert.include(stall, "after round 2")
     assert.include(stall, "- contract: provides AccountsContract")

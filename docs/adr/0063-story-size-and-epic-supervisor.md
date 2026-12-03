@@ -2,6 +2,9 @@
 
 Status: Accepted · Date: 2026-12-03 · Extends ADR 0013, ADR 0023, ADR 0054, ADR 0057
 
+Decision 5 is amended by ADR 0064: the supervisor may also release a frozen
+red test for a rewrite.
+
 ## Context
 
 Two things came back from real runs with a weaker coder (Gemini Flash

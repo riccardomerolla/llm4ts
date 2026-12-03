@@ -53,6 +53,8 @@ export interface StorySchedulerDeps {
   readonly supervisor: StorySupervisorShape | undefined
   /** The tail of a story's findings log, for the supervisor. */
   readonly findingsOf: (story: Story) => Effect.Effect<string, FlowError>
+  /** The red tests a story may not change, for the supervisor. */
+  readonly frozenOf: (story: Story) => Effect.Effect<ReadonlyArray<string>, FlowError>
   /** Puts the supervisor's tasks on the story's plan; false when the story has no plan to add to. */
   readonly supervise: (story: Story, plan: SupervisorPlan) => Effect.Effect<boolean, FlowError>
 }
@@ -61,7 +63,7 @@ export const scheduleStories = Effect.fnUntraced(function* (
   deps: StorySchedulerDeps
 ): Effect.fn.Return<ReadonlyArray<StoryOutcome>, FlowError> {
   const { plan, options, context, events, board, concurrency, laneOf, attempt } = deps
-  const { supervisor, findingsOf, supervise } = deps
+  const { supervisor, findingsOf, frozenOf, supervise } = deps
   const outcomes = yield* Ref.make<ReadonlyArray<StoryOutcome>>([])
   const running = yield* Ref.make<ReadonlySet<string>>(new Set())
   const completions = yield* Queue.unbounded<Completion>()
@@ -166,6 +168,7 @@ export const scheduleStories = Effect.fnUntraced(function* (
           reason: completion.outcome.reason ?? "failed",
           kind: completion.outcome.failure,
           findings: yield* findingsOf(story),
+          frozenTests: yield* frozenOf(story),
           epic: yield* standing
         })
         .pipe(
