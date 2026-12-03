@@ -1,5 +1,43 @@
 # Changelog
 
+## 4.24.0
+
+A frozen red test that is itself wrong no longer ends its story (ADR 0064).
+From a real epic where a test written with reflection and unused stubs was
+frozen, the coder bent production code to pass it, the review rejected
+both, and nothing was allowed to change the test.
+
+### Added
+
+- **The supervisor may release a frozen red test.** On a failed story's
+  retry it can name a frozen test to rewrite, only when the test itself is
+  what is wrong: it reaches its subject by reflection, stubs what it never
+  uses, tests the test framework, or forced a hack into production code.
+  It gives a task that rewrites the test to check the same outcomes
+  directly and one that removes what production code did for the old test.
+  Only that story's frozen tests can be released, each must keep naming
+  every acceptance criterion it named, and they are frozen again when the
+  retry's tasks finish. `LLM4TS_SUPERVISOR_UNFREEZE=off` takes the power
+  away: the supervisor then says what a person has to decide, as before.
+- **`--unfreeze <story>`.** The same decision made by a person: it releases
+  that story's frozen red tests, adds a task to rewrite them, and takes the
+  story up again. It is the answer to a supervisor's "needs you" on a
+  frozen test.
+
+### Changed
+
+- **The red phase is stricter before it freezes.** The red-tests reviewer
+  rejects a test that reaches its subject by reflection where an import
+  would do, stubs what it never uses or needs lenient mocking, checks the
+  framework, the file system or the source text, or can only pass if
+  production code detects it is under test. The tests are read twice: gaps
+  still there after the first fix get one more turn. This applies to
+  `epic-mvp` too, and costs one more reviewer call on a story whose first
+  tests had gaps.
+- The supervisor is no longer "tasks and advice only" (ADR 0063, decision
+  5). It still cannot change the story plan, split a story, or touch
+  another story's files or a review rule.
+
 ## 4.23.0
 
 Smaller stories and a supervisor for epic-stories (ADR 0063), from real
