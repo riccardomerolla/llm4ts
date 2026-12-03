@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.24.1
+
+### Fixed
+
+- `--unfreeze <story>` releases a story's frozen red tests only when the
+  story has a task plan to carry the rewrite task (ADR 0064). On a story
+  that had not been planned yet it released them with nothing to rewrite
+  them; it now releases nothing and says to run the story first.
+
 ## 4.24.0
 
 A frozen red test that is itself wrong no longer ends its story (ADR 0064).
