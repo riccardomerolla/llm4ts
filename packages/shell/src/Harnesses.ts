@@ -71,7 +71,7 @@ export const harnessTable = {
     skillsDir: (environment) => join(claudeDir(environment), "skills"),
     note: "Claude Code rewrites ~/.claude.json while it runs: start a new session to load the server",
     verified:
-      "Claude Code 2.1.337, 2026-12-11: `claude mcp add --scope user` in a scratch HOME writes this entry; skills in ~/.claude/skills per its docs"
+      "Claude Code 2.1.337, 2026-12-11: `claude mcp add --scope user` in a scratch HOME writes this entry and `claude mcp get` reads setup's back; skills in ~/.claude/skills per its docs"
   },
   codex: {
     name: "Codex CLI",
@@ -81,7 +81,7 @@ export const harnessTable = {
     entry: stdio,
     skillsDir: (environment) => join(codexDir(environment), "skills"),
     verified:
-      "codex-cli 0.160.1, 2026-12-11: `codex mcp add` in a scratch HOME writes this table; skills in $CODEX_HOME/skills per its docs"
+      "codex-cli 0.160.1, 2026-12-11: `codex mcp add` in a scratch HOME writes this table and `codex mcp list` shows setup's enabled; skills in $CODEX_HOME/skills per its docs"
   },
   agy: {
     name: "Antigravity CLI (agy)",
@@ -91,7 +91,7 @@ export const harnessTable = {
     entry: (command, args) => ({ command, args, disabled: false }),
     skillsDir: (environment) => join(geminiDir(environment), "config", "skills"),
     verified:
-      "agy 1.5.29, 2026-12-11: `agy mcp add` in a scratch HOME writes this entry; the skills folder is from its docs and binary, not seen loading (that needs a sign-in)"
+      "agy 1.5.29, 2026-12-11: `agy mcp add` in a scratch HOME writes this entry and `agy mcp list` shows setup's enabled; the skills folder is from its docs and binary, not seen loading (that needs a sign-in)"
   },
   pi: {
     name: "pi",
@@ -102,7 +102,7 @@ export const harnessTable = {
     entry: (command, args) => ({ command, args, exposure: "direct" }),
     skillsDir: (environment) => join(piDir(environment), "skills"),
     verified:
-      "pi 1.6.0, 2026-12-11: `pi mcp add --exposure direct` in a scratch HOME writes this entry; skills in $PI_CODING_AGENT_DIR/skills per its docs"
+      "pi 1.6.0, 2026-12-11: `pi mcp add --exposure direct` in a scratch HOME writes this entry and `pi mcp list` connects to setup's; skills in $PI_CODING_AGENT_DIR/skills per its docs"
   },
   opencode: {
     name: "opencode",
@@ -116,7 +116,7 @@ export const harnessTable = {
     entry: (command, args) => ({ type: "local", command: [command, ...args] }),
     skillsDir: (environment) => join(opencodeDir(environment), "skills"),
     verified:
-      "opencode 2.0.16, 2026-12-11: `opencode mcp add --global` in a scratch HOME writes this entry, in opencode.json unless only opencode.jsonc exists; skills in ~/.config/opencode/skills per its docs"
+      "opencode 2.0.16, 2026-12-11: `opencode mcp add --global` in a scratch HOME writes this entry, in opencode.json unless only opencode.jsonc exists, and `opencode debug config` reads setup's; `opencode mcp list` answers no servers even for its own add's entry; skills in ~/.config/opencode/skills per its docs"
   },
   gemini: {
     name: "Gemini CLI",
@@ -125,8 +125,9 @@ export const harnessTable = {
     serversAt: ["mcpServers"],
     entry: stdio,
     skillsDir: (environment) => join(geminiDir(environment), "skills"),
+    note: "Gemini CLI starts user MCP servers only in a folder you trust",
     verified:
-      "Gemini CLI 0.65.0, 2026-12-11: `gemini mcp add --scope user` in a scratch HOME writes this entry; skills in ~/.gemini/skills per its docs"
+      "Gemini CLI 0.65.0, 2026-12-11: `gemini mcp add --scope user` in a scratch HOME writes this entry and `gemini mcp list` shows setup's; skills in ~/.gemini/skills per its docs"
   }
 } as const satisfies Record<string, HarnessRow>
 
