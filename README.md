@@ -86,11 +86,20 @@ and [ADR 0051](docs/adr/0051-web-watch.md).
 <story>` runs a failed story again, `inbox skip <story> --reason …`
   leaves one out; an MCP client does the same with `story_retry` and
   `story_skip`: [ADR 0057](docs/adr/0057-control-inbox.md).
-- `llm4ts unit --brief brief.json`: one small verified change for a coding
-  harness that plans its own work (Claude Code, agy, pi). Red tests, code,
-  gates, review and judge in the checkout it is given, then one commit or
-  none; a unit that needs a decision exits 2 with its question and resumes
-  from `--answer`: [ADR 0066](docs/adr/0066-units-for-an-outer-harness.md).
+- `llm4ts unit --brief brief.json`: one small verified run for a coding
+  harness that plans its own work (Claude Code, agy, pi). A `code` or `fix`
+  unit gets red tests, code, gates, review and judge in the checkout it is
+  given, then one commit or none; a unit that needs a decision exits 2 with
+  its question and resumes from `--answer`. A `review` unit reads commits
+  and exits 0 on pass, 1 on fail; an `explore` unit answers with file and
+  line anchors. Over `llm4ts mcp --allow-run` the same runs start with
+  `start_unit`/`start_units`, one per git worktree, and `units_wait` returns
+  each result: [ADR 0066](docs/adr/0066-units-for-an-outer-harness.md).
+- `llm4ts setup <harness>` (claude, codex, agy, pi, opencode, gemini): adds
+  the llm4ts MCP server to the harness and copies the
+  [swarming-with-llm4ts](skills/swarming-with-llm4ts/SKILL.md) skill, which
+  teaches it to split work into waves of units. `--print` shows what it
+  would write.
 - `llm4ts chat --space <space>`: a Chief of Staff in a Google Chat space
   answers `/bot` questions about the repository's runs, starts flows and
   posts their progress, through the `gws` CLI and your own login:
@@ -204,14 +213,14 @@ by copying a skill directory.
 
 ## Packages
 
-| Package            | Purpose                                                             |
-| ------------------ | ------------------------------------------------------------------- |
-| `@llm4ts/shell`    | The `llm4ts` command: run, watch, costs, profile, mcp, chat, config |
-| `@llm4ts/runner`   | Node runner; its root export is the flow author's barrel            |
-| `@llm4ts/flow`     | Plans, events, persistence, repositories, review, packs             |
-| `@llm4ts/core`     | Models, connectors, providers, eval, judgments, redaction           |
-| `@llm4ts/js`       | Promise-based client for calling an LLM from any JS program         |
-| `@llm4ts/temporal` | Runs flows as Temporal activities (ADR 0060); not on npm yet        |
+| Package            | Purpose                                                                          |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `@llm4ts/shell`    | The `llm4ts` command: run, watch, costs, profile, mcp, chat, config, unit, setup |
+| `@llm4ts/runner`   | Node runner; its root export is the flow author's barrel                         |
+| `@llm4ts/flow`     | Plans, events, persistence, repositories, review, packs                          |
+| `@llm4ts/core`     | Models, connectors, providers, eval, judgments, redaction                        |
+| `@llm4ts/js`       | Promise-based client for calling an LLM from any JS program                      |
+| `@llm4ts/temporal` | Runs flows as Temporal activities (ADR 0060); not on npm yet                     |
 
 ## Configuration
 

@@ -191,31 +191,54 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
     `minutes`, `questions`), `handBack` (`commit` or `dirty`) and `swarm`.
     `decodeBrief` reads one; `briefHash` covers kind, goal or findings,
     acceptance, owned paths, gates, test and pack.
-  - `UnitResult` is a union of `kind` × `verdict` (`accepted`, `question`,
-    `failed` for the writing kinds), each with the run id, base commit,
-    findings, rounds, cost, gates, judge dimensions, frozen tests and
+  - `UnitResult` is a union of `kind` × `verdict`. Every result carries
+    the run id, base commit, findings (with `file` and `line` when a lens
+    names them), rounds and cost. The writing kinds end `accepted`,
+    `question` or `failed`, with gates, judge dimensions, frozen tests and
     changed paths; `accepted` adds `commit` unless `handBack: dirty`, and
     `question` carries a `UnitQuestion` (cause, asked, options, evidence).
-    `unitExitCode` maps a verdict to 0, 1, 2 or 3; a unit that never
-    reached one exits `unitRefusedExitCode` (4).
+    A `review` ends `pass` or `fail` with the judge's dimensions and the
+    `ReviewedRange` it read (from, to, files), or `failed` with a reason.
+    An `explore` ends `answered` with a `UnitAnswer` (the answer and its
+    `UnitAnchor`s: path, line, optional endLine, note), or `failed`.
+    `unitExitCode` maps a verdict to 0 (accepted, pass, answered), 1 (fail),
+    2 (question) or 3 (failed); a unit that never reached one exits
+    `unitRefusedExitCode` (4).
   - `UnitState` is saved at `.llm4ts/units/<id>/state.json` after every
     phase. `UnitPhase` is one tagged union (`Red`, `Code`, `Judge`,
-    `Commit`, `Asked`, `Accepted`, `Failed`) and `advance(state, event,
-limits)` is the whole state machine.
+    `Commit`, `Review`, `Explore`, `Asked`, `Accepted`, `Reviewed`,
+    `Explored`, `Failed`) and `advance(state, event, limits)` is the whole
+    state machine.
   - The refusals are tagged errors: `UnitBriefInvalid`, `UnitBriefChanged`,
-    `UnitNested`, `UnitGatesMissing`, `UnitKindUnavailable` and
-    `UnitCheckoutDirty`.
+    `UnitNested`, `UnitGatesMissing`, `UnitSeatNotReadOnly` and
+    `UnitCheckoutDirty`. `encodeBrief` writes a brief as `--brief` reads it.
   - `UnitRun.runWritingUnit` runs a `code` or `fix` unit from its state:
     red tests frozen by hash, coding passes through `implementPlanFlow`
     with `commit: false`, the gates with perimeter, oracle guard and frozen
     tests, the judge on the pack's dimensions or `unitDimensions`, and one
     commit or none. The red phase, the gate commands and the cost reader
     are given to it.
+  - `UnitRun.runReadingUnit` runs a `review` or `explore` unit on the same
+    lifecycle and writes nothing to the checkout. A review reads the commits
+    (`readCommits`: a commit against its parent, `from..to` from their merge
+    base) with the review lenses on the coder seat and the judge on
+    `reviewDimensions`; any Critical finding is a `fail`. An explore asks the
+    coder for a typed answer and asks again, within `fixRounds`, while an
+    anchor names no file or a line past its end.
 - `@llm4ts/runner/Unit`: `runUnit`, the `unit` flow's wiring. It refuses
   before any agent starts, opens the brief's pack, seats the agents with
-  `LLM4TS_UNIT` set, holds the writer lock (ADR 0058), and charges the unit
-  with every seat the run's cost tracker saw; `parseUnitFlags` reads
-  `--brief`, `--answer`, `--json` and `--repo`.
+  `LLM4TS_UNIT` set, and charges the unit with every seat the run's cost
+  tracker saw. A writing unit holds the writer lock (ADR 0058); a reading
+  unit takes none, runs with no roster, and seats its agents read-only,
+  refused with `UnitSeatNotReadOnly` on a harness that does not enforce it.
+  `parseUnitFlags` reads `--brief`, `--answer`, `--json` and `--repo`.
+- `@llm4ts/flow/OperatorSchemas` (ADR 0041, 0066): an `OperatorRun` started
+  by `start_unit` names its `checkout` (a worktree of the repository) and
+  its `unit` (`OperatorUnit`: id, kind, swarm). `UnitOutcome` is where one
+  unit run stands for the harness (its `UnitResult`, or the stderr tail of a
+  run that ended without one), `UnitsWaitResult` the first to settle and
+  the runs still pending, and `UnknownCheckout` refuses a path
+  `git worktree list` does not name.
 - `@llm4ts/flow/PrSummary`: structured pull-request titles and bodies.
 - `@llm4ts/flow/Judgment` (ADR 0017): what a flow does with a judgment.
   `JudgmentMode` is `observe | advise | act`, defaulting to observe whenever
