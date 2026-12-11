@@ -172,6 +172,19 @@ describe("runner connector presets", () => {
     assert.deepStrictEqual(denied(prepareConnector(codex, "/work/repo", {}, [])), [])
   })
 
+  it("starts every CLI seat of a unit's run with LLM4TS_UNIT, beside the seat's own variables", () => {
+    const variables = (config: ReturnType<typeof prepareConnector>) =>
+      config instanceof CliConnectorConfig ? config.envVars : undefined
+    const seat = withEnvironment(codex, { CODEX_HOME: "/h" })
+    assert.deepStrictEqual(
+      variables(prepareConnector(seat, "/work/repo", { LLM4TS_UNIT: "multiply" })),
+      { CODEX_HOME: "/h", LLM4TS_UNIT: "multiply" }
+    )
+    assert.deepStrictEqual(variables(prepareConnector(seat, "/work/repo", {})), {
+      CODEX_HOME: "/h"
+    })
+  })
+
   it.effect("selects from LLM4TS_CODER, ignores the legacy name, and defaults to Claude", () =>
     Effect.gen(function* () {
       assert.strictEqual(yield* coderFromEnvironment({}), claude)
