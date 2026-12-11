@@ -3,7 +3,8 @@
  * packages/shell/flows as plain .js, the built-in tier shipped inside the
  * @llm4ts/shell npm package, together with the resources the modernize flows
  * locate relative to their own directory: packs/, patterns/, and fixtures/
- * (scaffolds the packs point at). The flows must ship as JavaScript: Node
+ * (scaffolds the packs point at), and the skills `llm4ts setup` installs.
+ * The flows must ship as JavaScript: Node
  * refuses to strip types from .ts files under node_modules
  * (ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING), so an installed shell could
  * never launch a .ts built-in. Run as part of `pnpm build` so the copies can
@@ -153,7 +154,20 @@ for (const kit of kitNames) {
     kitFlows += transpileTree(path.join(kitSource, "tools"), path.join(kitTarget, "tools"))
   }
 }
+/**
+ * The skills `llm4ts setup` copies into a harness (ADR 0066) ship as
+ * packages/shell/skills/<name>/, read from there by the installed CLI.
+ */
+const shippedSkills = ["swarming-with-llm4ts"]
+const skillsTargetDir = path.join(repoRoot, "packages", "shell", "skills")
+rmSync(skillsTargetDir, { recursive: true, force: true })
+for (const name of shippedSkills) {
+  cpSync(path.join(repoRoot, "skills", name), path.join(skillsTargetDir, name), {
+    recursive: true
+  })
+}
 console.log(
   `sync-shell-flows: copied ${copied} flow(s) and ${resourceDirs.join("/")} into packages/shell/flows, ` +
-    `${kitNames.length} kit(s) with ${kitFlows} flow file(s) into packages/shell/kits`
+    `${kitNames.length} kit(s) with ${kitFlows} flow file(s) into packages/shell/kits, ` +
+    `${shippedSkills.length} skill(s) into packages/shell/skills`
 )

@@ -16,7 +16,8 @@
     "src",
     "web",
     "flows",
-    "kits"
+    "kits",
+    "skills"
   ],
   "exports": {
     "./package.json": "./package.json"

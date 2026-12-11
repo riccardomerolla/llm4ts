@@ -66,6 +66,7 @@ import {
 } from "./Config.ts"
 import { settingValue } from "@llm4ts/flow/Settings"
 import { configCommand, configView, parseAssignment, renderDoctorConfig } from "./ConfigCommand.ts"
+import { setupCommand } from "./Setup.ts"
 import { launchFlow } from "./FlowLaunch.ts"
 import { chatOptionsFrom, nodeChatDeps, runChatUntilSignal } from "./ChatNode.ts"
 import { mcpOptionsFrom } from "./OperatorConfig.ts"
@@ -1478,6 +1479,7 @@ export const shellCommand = Command.make("llm4ts", {}, () =>
     toolCommand,
     configCommand,
     unitCommand,
+    setupCommand,
     doctorCommand
   ])
 )

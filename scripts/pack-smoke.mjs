@@ -254,6 +254,17 @@ console.log(
   }
   console.log(`pack smoke: llm4ts bin listed ${flows.length} built-in flow(s)`)
 
+  // `llm4ts setup` reads the skill it installs from the shipped package.
+  const setupOutput = run(
+    path.join(workDir, "node_modules", ".bin", "llm4ts"),
+    ["setup", "claude", "--print"],
+    { cwd: workDir, env: { ...process.env, HOME: path.join(workDir, "home") } }
+  )
+  if (!setupOutput.includes("swarming-with-llm4ts/SKILL.md")) {
+    throw new Error(`llm4ts setup --print did not find the shipped skill: ${setupOutput}`)
+  }
+  console.log("pack smoke: llm4ts setup found the shipped swarming-with-llm4ts skill")
+
   // Launching a built-in flow from the installed layout must load the script
   // and its @llm4ts imports from node_modules — Node refuses to strip types
   // there, so this catches a .ts flow ever sneaking back into the tier. The
