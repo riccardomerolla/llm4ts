@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "llm4ts": {
+      "type": "stdio",
+      "command": "llm4ts",
+      "args": [
+        "mcp",
+        "--stdio",
+        "--allow-run"
+      ],
+      "env": {}
+    }
+  }
+}

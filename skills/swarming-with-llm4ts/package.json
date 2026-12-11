@@ -1,0 +1,21 @@
+{
+  "name": "@llm4ts/swarming-with-llm4ts",
+  "version": "1.0.0",
+  "description": "Split coding work into waves of llm4ts units (code, fix, review, explore), one git worktree per writing unit, over the llm4ts MCP tools or `llm4ts unit`.",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "exports": {
+    ".": "./opencode.js"
+  },
+  "pi": {
+    "extensions": [
+      "./pi.js"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

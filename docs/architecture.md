@@ -76,7 +76,9 @@ run's log folder. Its supervisor counts writers per checkout, so writing
 units in separate worktrees of one repository run at once; `units_wait`
 reads each run's `result.json` until the first settles. `llm4ts setup
 <harness>` installs the server and the `swarming-with-llm4ts` skill in a
-harness from one table of harness layouts (`Harnesses.ts`).
+harness from one table of harness layouts (`Harnesses.ts`). The skill's
+folder is also a plugin for each harness's own install, its manifests
+written from the same table (`HarnessPlugin.ts`).
 
 ## Modernization phases and kits
 
@@ -116,7 +118,8 @@ it reads its own arguments so that no usage error exits 2, the code of a
 question, and `--drop <id>` removes `.llm4ts/units/<id>/` in process.
 `llm4ts setup <harness>` (`Setup.ts`) writes the MCP entry and copies the
 skill shipped in `packages/shell/skills/`, recording a hash of what it
-wrote so it never overwrites another's entry without `--force`.
+wrote so it never overwrites another's entry without `--force`. Where a
+harness records the plugin as installed, it writes neither.
 `llm4ts chat` (ADR 0052) is a loop in
 the shell over the operator's run supervisor (ADR 0041): `ChatLoop` polls a
 Google Chat space through `@llm4ts/flow/GoogleChatTool`, hands each request

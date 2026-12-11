@@ -6,7 +6,9 @@
 // An entry or skill it did not write (no hash of it in its own record) is
 // left alone unless `--force`. A file with comments is never rewritten
 // whole: the entry is added beside the rest, or the plan says what to add
-// by hand.
+// by hand. A harness with the swarming-with-llm4ts plugin installed gets
+// neither: the plugin supplies both, and one setup wrote earlier is named
+// for a person to remove.
 import { randomUUID } from "node:crypto"
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -21,14 +23,20 @@ import { PersistenceError } from "@llm4ts/flow/FlowError"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { nodePlainFileStore } from "@llm4ts/runner/NodePlainFileStore"
 import { contentHash } from "./ConfigTrust.ts"
-import { harnessFor, harnessIds, type HarnessRow, type Json, type JsonObject } from "./Harnesses.ts"
+import {
+  harnessFor,
+  harnessIds,
+  serverArgs,
+  serverCommand,
+  serverName,
+  skillName,
+  type HarnessRow,
+  type Json,
+  type JsonObject
+} from "./Harnesses.ts"
 import { ShellUsageError } from "./ShellErrors.ts"
 
 type Environment = Readonly<Record<string, string | undefined>>
-
-/** The server's name in every harness, and the skill's folder name. */
-export const serverName = "llm4ts"
-export const skillName = "swarming-with-llm4ts"
 
 export interface SetupRequest {
   readonly harness: string
@@ -57,9 +65,11 @@ export interface SetupDeps {
 /**
  * What setup does to one place: add what is not there, update what it wrote
  * before, leave what is the same, replace another's under `--force`, refuse
- * another's without it, or leave a file it cannot safely edit to a person.
+ * another's without it, leave a file it cannot safely edit to a person, or
+ * leave it to the harness's swarming-with-llm4ts plugin, which supplies it.
  */
-export type StepStatus = "add" | "update" | "unchanged" | "replace" | "refused" | "manual"
+export type StepStatus =
+  "add" | "update" | "unchanged" | "replace" | "refused" | "manual" | "plugin"
 
 export interface SetupStep {
   readonly what: "server" | "skill"
@@ -80,6 +90,8 @@ export interface SetupStep {
 export interface SetupPlan {
   readonly harness: HarnessRow
   readonly id: string
+  /** The harness's record of the swarming-with-llm4ts plugin, when it has it installed. */
+  readonly plugin?: string
   readonly steps: ReadonlyArray<SetupStep>
   readonly notes: ReadonlyArray<string>
   readonly recordPath: string
@@ -272,12 +284,25 @@ const tomlNamedElsewhere = (text: string, keys: ReadonlyArray<string>): boolean 
 
 // ---- The plan ------------------------------------------------------------------
 
+/**
+ * With the plugin installed, setup adds nothing; one already there is a
+ * second server or skill beside the plugin's, for a person to remove.
+ */
 const decide = (
   current: string | undefined,
   desired: string,
   recorded: string | undefined,
-  force: boolean
+  force: boolean,
+  plugin: string | undefined
 ): { readonly status: StepStatus; readonly reason?: string } => {
+  if (plugin !== undefined) {
+    return current === undefined
+      ? { status: "plugin", reason: `the ${skillName} plugin supplies it (${plugin})` }
+      : {
+          status: "manual",
+          reason: `the ${skillName} plugin supplies it too (${plugin}): remove this one, so that the plugin's is the only one`
+        }
+  }
   if (current === undefined) return { status: "add" }
   if (current === desired) return { status: "unchanged" }
   if (recorded !== undefined && contentHash(current) === recorded) return { status: "update" }
@@ -291,7 +316,8 @@ const serverStep = (
   deps: SetupDeps,
   entry: JsonObject,
   record: Readonly<Record<string, string>>,
-  force: boolean
+  force: boolean,
+  plugin: string | undefined
 ) =>
   Effect.gen(function* () {
     const candidates = harness.mcpFiles(deps.environment)
@@ -321,13 +347,17 @@ const serverStep = (
           what: "server",
           path,
           at,
-          status: "manual",
+          ...(plugin === undefined
+            ? {
+                status: "manual",
+                reason: `${at} is set another way in this file; replace it with this table by hand`
+              }
+            : decide(text, desired, undefined, force, plugin)),
           snippet: desired,
-          reason: `${at} is set another way in this file; replace it with this table by hand`,
           hash
         } satisfies SetupStep
       }
-      const decided = decide(found?.block, desired, record[key], force)
+      const decided = decide(found?.block, desired, record[key], force, plugin)
       const before = (text ?? "").replace(/\s*$/u, "")
       const next =
         found === undefined
@@ -354,9 +384,10 @@ const serverStep = (
         what: "server",
         path,
         at,
-        status: "manual",
+        ...(plugin === undefined
+          ? { status: "manual", reason: `setup cannot edit it: ${parsed.reason}` }
+          : decide(undefined, desired, undefined, force, plugin)),
         snippet,
-        reason: `setup cannot edit it: ${parsed.reason}`,
         hash
       } satisfies SetupStep
     }
@@ -369,7 +400,8 @@ const serverStep = (
       existing === undefined ? undefined : canonical(existing),
       desired,
       record[key],
-      force
+      force,
+      plugin
     )
     const writes =
       decided.status === "add" || decided.status === "update" || decided.status === "replace"
@@ -415,12 +447,13 @@ const skillStep = (
   deps: SetupDeps,
   skill: string,
   record: Readonly<Record<string, string>>,
-  force: boolean
+  force: boolean,
+  plugin: string | undefined
 ) =>
   Effect.gen(function* () {
     const path = join(harness.skillsDir(deps.environment), skillName, "SKILL.md")
     const current = yield* deps.files.read(path)
-    const decided = decide(current, skill, record[path], force)
+    const decided = decide(current, skill, record[path], force, plugin)
     return {
       what: "skill",
       path,
@@ -432,6 +465,16 @@ const skillStep = (
         ? { next: skill }
         : {})
     } satisfies SetupStep
+  })
+
+/** The first record that shows the harness has the swarming-with-llm4ts plugin installed. */
+const pluginRecord = (harness: HarnessRow, deps: SetupDeps) =>
+  Effect.gen(function* () {
+    for (const path of harness.plugin.records(deps.environment)) {
+      const text = yield* deps.files.read(path)
+      if (text !== undefined && harness.plugin.installed(text)) return path
+    }
+    return undefined
   })
 
 /** What `llm4ts setup` would do; it reads, and writes nothing. */
@@ -452,24 +495,39 @@ export const planSetup = (
       (): Readonly<Record<string, string>> => ({})
     )
     const repos = request.repos.map((repo) => resolve(deps.cwd, repo))
-    const args = ["mcp", "--stdio", "--allow-run", ...repos.flatMap((repo) => ["--repo", repo])]
-    const entry = harness.entry("llm4ts", args)
+    const args = [...serverArgs, ...repos.flatMap((repo) => ["--repo", repo])]
+    const entry = harness.entry(serverCommand, args)
     const skill = yield* deps.skill
+    const plugin = yield* pluginRecord(harness, deps)
     const steps = [
-      yield* serverStep(harness, deps, entry, record, request.force),
-      yield* skillStep(harness, deps, skill, record, request.force)
+      yield* serverStep(harness, deps, entry, record, request.force, plugin),
+      yield* skillStep(harness, deps, skill, record, request.force, plugin)
     ]
     const notes: Array<string> = []
-    if (
-      repos.length === 0 &&
-      (yield* deps.files.read(mcpConfigPath(deps.environment))) === undefined
-    ) {
+    const mcpConfig = mcpConfigPath(deps.environment)
+    const unserved = (yield* deps.files.read(mcpConfig)) === undefined
+    if (plugin !== undefined && repos.length > 0) {
       notes.push(
-        `llm4ts mcp serves the repositories in ${mcpConfigPath(deps.environment)}, which does not exist: run setup with --repo <path>, or write that file`
+        `the plugin's server does not take --repo; it serves the repositories in ${mcpConfig}`
+      )
+    }
+    if (unserved && (repos.length === 0 || plugin !== undefined)) {
+      notes.push(
+        plugin === undefined
+          ? `llm4ts mcp serves the repositories in ${mcpConfig}, which does not exist: run setup with --repo <path>, or write that file`
+          : `llm4ts mcp serves the repositories in ${mcpConfig}, which does not exist: write it, e.g. {"repos": [{"id": "app", "path": "/path/to/app"}]}`
       )
     }
     if (harness.note !== undefined) notes.push(harness.note)
-    return { harness, id: request.harness, steps, notes, recordPath, record }
+    return {
+      harness,
+      id: request.harness,
+      ...(plugin === undefined ? {} : { plugin }),
+      steps,
+      notes,
+      recordPath,
+      record
+    }
   })
 
 const writes = (step: SetupStep): step is SetupStep & { readonly next: string } =>
@@ -490,6 +548,7 @@ export const describePlan = (plan: SetupPlan, printing: boolean): string => {
   const server = plan.steps.find((step) => step.what === "server")
   if (
     server !== undefined &&
+    plan.plugin === undefined &&
     (printing || server.status === "manual" || server.status === "refused")
   ) {
     lines.push("", "the server entry:", server.snippet)

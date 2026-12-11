@@ -204,9 +204,10 @@ never appear in argv, logs, traces, or error messages. Effect programs use
 Five skills teach Claude Code, Pi, OpenCode, and Codex to work with
 llm4ts: [using-llm4ts](skills/using-llm4ts/README.md) hands a task to
 `llm4ts run`, [swarming-with-llm4ts](skills/swarming-with-llm4ts/README.md)
-splits work into waves of units (`llm4ts setup <harness>` installs it with
-the MCP server), [authoring-llm4ts-flows](skills/authoring-llm4ts-flows/README.md)
-writes and forks flows,
+splits work into waves of units (a plugin for each harness, or
+`llm4ts setup <harness>`, installs it with the MCP server),
+[authoring-llm4ts-flows](skills/authoring-llm4ts-flows/README.md) writes
+and forks flows,
 [authoring-llm4ts-packs](skills/authoring-llm4ts-packs/README.md) writes
 packs and checks them, and
 [configuring-soap-flows](skills/configuring-soap-flows/README.md) gets the

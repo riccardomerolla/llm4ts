@@ -4,6 +4,8 @@
  * @llm4ts/shell npm package, together with the resources the modernize flows
  * locate relative to their own directory: packs/, patterns/, and fixtures/
  * (scaffolds the packs point at), and the skills `llm4ts setup` installs.
+ * It also writes the plugin files of the swarming-with-llm4ts skill, which
+ * it reads from packages/shell/src as TypeScript (run with type stripping).
  * The flows must ship as JavaScript: Node
  * refuses to strip types from .ts files under node_modules
  * (ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING), so an installed shell could
@@ -22,6 +24,7 @@ import {
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import { harnessPluginFiles } from "../packages/shell/src/HarnessPlugin.ts"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sourceDir = path.join(repoRoot, "flows")
@@ -155,19 +158,38 @@ for (const kit of kitNames) {
   }
 }
 /**
+ * The swarming-with-llm4ts skill folder is also the harnesses' plugin
+ * (ADR 0066): its manifests, and the copy of the skill most formats read
+ * from skills/<name>/, are written from the harness table. These files are
+ * committed, since a harness installs the plugin from the repository; a test
+ * fails when they drift.
+ */
+const pluginDir = path.join(repoRoot, "skills", "swarming-with-llm4ts")
+const pluginFiles = harnessPluginFiles(
+  readFileSync(path.join(pluginDir, ".claude-plugin", "plugin.json"), "utf8"),
+  readFileSync(path.join(pluginDir, "SKILL.md"), "utf8")
+)
+for (const file of pluginFiles) {
+  mkdirSync(path.dirname(path.join(pluginDir, file.path)), { recursive: true })
+  writeFileSync(path.join(pluginDir, file.path), file.contents)
+}
+/**
  * The skills `llm4ts setup` copies into a harness (ADR 0066) ship as
- * packages/shell/skills/<name>/, read from there by the installed CLI.
+ * packages/shell/skills/<name>/SKILL.md, read from there by the installed CLI.
  */
 const shippedSkills = ["swarming-with-llm4ts"]
 const skillsTargetDir = path.join(repoRoot, "packages", "shell", "skills")
 rmSync(skillsTargetDir, { recursive: true, force: true })
 for (const name of shippedSkills) {
-  cpSync(path.join(repoRoot, "skills", name), path.join(skillsTargetDir, name), {
-    recursive: true
-  })
+  mkdirSync(path.join(skillsTargetDir, name), { recursive: true })
+  cpSync(
+    path.join(repoRoot, "skills", name, "SKILL.md"),
+    path.join(skillsTargetDir, name, "SKILL.md")
+  )
 }
 console.log(
   `sync-shell-flows: copied ${copied} flow(s) and ${resourceDirs.join("/")} into packages/shell/flows, ` +
     `${kitNames.length} kit(s) with ${kitFlows} flow file(s) into packages/shell/kits, ` +
-    `${shippedSkills.length} skill(s) into packages/shell/skills`
+    `${shippedSkills.length} skill(s) into packages/shell/skills, ` +
+    `${pluginFiles.length} plugin file(s) into skills/swarming-with-llm4ts`
 )

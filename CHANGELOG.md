@@ -50,6 +50,14 @@
 - The `swarming-with-llm4ts` skill: split, brief, one worktree per writing
   unit, start, wait, read verdicts, answer questions, next wave; over the
   MCP tools or `llm4ts unit`.
+- **The skill is a plugin** (ADR 0066, third delivery). Its folder brings
+  the llm4ts MCP server and the skill through each harness's own install:
+  Claude Code and Codex add the repository's marketplace and install
+  `swarming-with-llm4ts@llm4ts-skills`; agy and opencode install the
+  folder from GitHub; Gemini CLI and pi install it from a checkout. The
+  plugin's server reads its repositories from `~/.config/llm4ts/mcp.json`.
+  `llm4ts setup <harness>` writes nothing to a harness that has the plugin,
+  and names an entry or skill it wrote there before for you to remove.
 - `ImplementPlanOptions.commit: false` leaves a task's changes uncommitted.
 
 ### Changed
