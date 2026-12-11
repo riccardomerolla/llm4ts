@@ -8,7 +8,7 @@
     "node": ">=22.6.0"
   },
   "scripts": {
-    "build": "node scripts/sync-shell-flows.mjs && tsc -b tsconfig.json && node scripts/build-web.mjs",
+    "build": "node --experimental-strip-types scripts/sync-shell-flows.mjs && tsc -b tsconfig.json && node scripts/build-web.mjs",
     "clean": "tsc -b tsconfig.json --clean",
     "effect:patch": "effect-language-service patch",
     "format": "prettier --write .",

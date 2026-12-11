@@ -1,0 +1,15 @@
+{
+  "name": "swarming-with-llm4ts",
+  "version": "1.0.0",
+  "description": "Split coding work into waves of llm4ts units (code, fix, review, explore), one git worktree per writing unit, over the llm4ts MCP tools or `llm4ts unit`.",
+  "mcpServers": {
+    "llm4ts": {
+      "command": "llm4ts",
+      "args": [
+        "mcp",
+        "--stdio",
+        "--allow-run"
+      ]
+    }
+  }
+}

@@ -29,3 +29,11 @@ examples/internet-banking/portal
 
 # Worktrees the Claude desktop app creates for sessions inside the checkout.
 .claude/worktrees
+
+# The swarming-with-llm4ts plugin files scripts/sync-shell-flows.mjs writes
+# from packages/shell/src/HarnessPlugin.ts (ADR 0066); a test pins them.
+skills/swarming-with-llm4ts/.mcp.json
+skills/swarming-with-llm4ts/gemini-extension.json
+skills/swarming-with-llm4ts/package.json
+skills/swarming-with-llm4ts/pi.js
+skills/swarming-with-llm4ts/opencode.js
