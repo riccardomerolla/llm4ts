@@ -2,7 +2,7 @@
 // typed result, launched by an outer harness that does its own planning.
 // This module holds the values: the brief, the result and its question, the
 // durable state with the state machine over its phases, and the refusals.
-// The loop that runs a writing unit is UnitRun.ts.
+// The loops that run a unit, writing or reading, are UnitRun.ts.
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import * as Effect from "effect/Effect"
@@ -87,12 +87,41 @@ export const FixBrief = Schema.Struct({
 )
 export type FixBrief = typeof FixBrief.Type
 
+/** One revision git can name: never a flag, a path (`rev:path`) or `..`. */
+const revision = /^[A-Za-z0-9_@][A-Za-z0-9._/@^~{}-]*$/u
+
+/** The commits a review reads: one commit, or `from..to`, the commits `to` has over `from`. */
+export interface CommitRange {
+  readonly from?: string
+  readonly to: string
+}
+
+/** `abc123` or `main..feature` as a range; anything else (`a...b`, `-x`, `a:b`) is undefined. */
+export const parseCommits = (commits: string): CommitRange | undefined => {
+  const parts = commits.split("..")
+  const valid = (part: string | undefined): part is string =>
+    part !== undefined && revision.test(part) && !part.includes("..")
+  if (parts.length === 1 && valid(parts[0])) {
+    return { to: parts[0] }
+  }
+  return parts.length === 2 && valid(parts[0]) && valid(parts[1])
+    ? { from: parts[0], to: parts[1] }
+    : undefined
+}
+
 /** A commit or a range of commits, read by the lenses and the judge; writes nothing. */
 export const ReviewBrief = Schema.Struct({
   kind: Schema.Literal("review"),
   ...briefFields,
   /** `abc123`, or `main..feature`: never the working tree. */
-  commits: Text,
+  commits: Schema.String.check(
+    Schema.makeFilter(
+      (commits) =>
+        parseCommits(commits) !== undefined ||
+        "commits is one commit (`abc123`, `HEAD~1`) or a range `from..to`"
+    )
+  ),
+  /** What the review should look at hardest; the judge is told it too. */
   focus: Schema.optionalKey(Text)
 })
 export type ReviewBrief = typeof ReviewBrief.Type
@@ -102,6 +131,7 @@ export const ExploreBrief = Schema.Struct({
   kind: Schema.Literal("explore"),
   ...briefFields,
   question: Text,
+  /** Where to start looking. */
   paths: Schema.optionalKey(Schema.Array(Text))
 })
 export type ExploreBrief = typeof ExploreBrief.Type
@@ -113,8 +143,13 @@ export type UnitKind = UnitBrief["kind"]
 /** The kinds that change the checkout: they take the writer lock and commit once or never. */
 export type WritingBrief = CodeBrief | FixBrief
 
-export const isWritingBrief = (brief: UnitBrief): brief is WritingBrief =>
-  brief.kind === "code" || brief.kind === "fix"
+/** The kinds that write nothing: no writer lock, a read-only seat (ADR 0066 decision 7). */
+export type ReadingBrief = ReviewBrief | ExploreBrief
+
+export const isWritingKind = (kind: UnitKind): kind is WritingBrief["kind"] =>
+  kind === "code" || kind === "fix"
+
+export const isWritingBrief = (brief: UnitBrief): brief is WritingBrief => isWritingKind(brief.kind)
 
 export const defaultFixRounds = 3
 export const defaultQuestions = 3
@@ -227,13 +262,13 @@ export class UnitGatesMissing extends Schema.TaggedError<UnitGatesMissing>()("Un
   }
 }
 
-/** A kind this release decodes but does not run yet (ADR 0066 delivery 2). */
-export class UnitKindUnavailable extends Schema.TaggedError<UnitKindUnavailable>()(
-  "UnitKindUnavailable",
-  { id: Schema.String, kind: Schema.String }
+/** A `review` or `explore` unit's agent whose harness would not keep it from writing. */
+export class UnitSeatNotReadOnly extends Schema.TaggedError<UnitSeatNotReadOnly>()(
+  "UnitSeatNotReadOnly",
+  { id: Schema.String, problem: Schema.String }
 ) {
   get message(): string {
-    return `unit ${this.id}: ${this.kind} units are not available yet; code and fix are`
+    return `unit ${this.id} writes nothing, so its agent must be read-only: ${this.problem}; name another "coder" in the brief`
   }
 }
 
@@ -258,7 +293,7 @@ export const UnitRefusal = Schema.Union([
   UnitBriefChanged,
   UnitNested,
   UnitGatesMissing,
-  UnitKindUnavailable,
+  UnitSeatNotReadOnly,
   UnitCheckoutDirty
 ])
 export type UnitRefusal = typeof UnitRefusal.Type
@@ -295,7 +330,10 @@ export const UnitFinding = Schema.Struct({
   round: Schema.Int,
   severity: Severity,
   title: Schema.String,
-  description: Schema.String
+  description: Schema.String,
+  /** Where, when the lens said. */
+  file: Schema.optionalKey(Schema.String),
+  line: Schema.optionalKey(Schema.Int)
 })
 export type UnitFinding = typeof UnitFinding.Type
 
@@ -423,10 +461,72 @@ const writingResults = [
   })
 ] as const
 
+/** What a review read: the commits from `from` (excluded) to `to`, and the files they change. */
+export const ReviewedRange = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  files: Schema.Array(Schema.String)
+})
+export type ReviewedRange = typeof ReviewedRange.Type
+
+const reviewResults = [
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    /** `fail` is an answer: the review found a blocking problem. */
+    verdict: Schema.Literals(["pass", "fail"]),
+    ...resultFields,
+    judge: Schema.Array(UnitDimension),
+    reviewed: ReviewedRange
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    /** The unit could not review: the commits did not resolve, or changed nothing. */
+    verdict: Schema.Literal("failed"),
+    ...resultFields,
+    reason: Schema.String
+  })
+] as const
+
+const Line = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+/** A place an answer points at: a file of the checkout and a line in it, checked to exist. */
+export const UnitAnchor = Schema.Struct({
+  path: Schema.String,
+  line: Line,
+  endLine: Schema.optionalKey(Line),
+  /** What is there. */
+  note: Schema.String
+})
+export type UnitAnchor = typeof UnitAnchor.Type
+
+/** An `explore` unit's answer: what the agent found, anchored in the code. */
+export const UnitAnswer = Schema.Struct({
+  answer: Text,
+  anchors: Schema.Array(UnitAnchor).check(Schema.isMinLength(1))
+})
+export type UnitAnswer = typeof UnitAnswer.Type
+
+const exploreResults = [
+  Schema.Struct({
+    kind: Schema.Literal("explore"),
+    verdict: Schema.Literal("answered"),
+    ...resultFields,
+    answer: UnitAnswer
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("explore"),
+    verdict: Schema.Literal("failed"),
+    ...resultFields,
+    reason: Schema.String
+  })
+] as const
+
 /** What a unit ends with, by kind; each kind has its own verdicts (ADR 0066 decision 2). */
-export const UnitResult = Schema.Union([...writingResults])
+export const UnitResult = Schema.Union([...writingResults, ...reviewResults, ...exploreResults])
 export type UnitResult = typeof UnitResult.Type
 export type UnitVerdict = UnitResult["verdict"]
+/** What a `code` or `fix` unit ends with. */
+export type WritingResult = Extract<UnitResult, { readonly kind: "code" | "fix" }>
 
 /**
  * The process's exit code per verdict: 0 on an answer the harness can take,
@@ -451,29 +551,57 @@ export const encodeUnitResult = (result: UnitResult): Effect.Effect<string, Sche
     JSON.stringify(encoded, undefined, 2)
   )
 
+const firstLine = (text: string): string => text.split("\n")[0] ?? ""
+
+/** The lines a verdict adds under the head, for a person at a terminal. */
+const verdictLines = (result: UnitResult, head: string): ReadonlyArray<string> => {
+  switch (result.verdict) {
+    case "accepted":
+      return [
+        result.commit === undefined
+          ? `${head}, left uncommitted: ${result.changed.join(", ") || "no change"}`
+          : `${head}, commit ${result.commit.slice(0, 12)}`
+      ]
+    case "question":
+      return [
+        `${head} (${result.question.cause})`,
+        `  ${result.question.asked}`,
+        ...result.question.options.map((option) => `  - ${option}`),
+        ...result.question.evidence.slice(0, 10).map((line) => `  > ${firstLine(line)}`),
+        "  answer with --answer <file> on the same brief"
+      ]
+    case "pass":
+    case "fail":
+      return [
+        `${head}, reviewed ${result.reviewed.from.slice(0, 12)}..${result.reviewed.to.slice(0, 12)} (${result.reviewed.files.length} file(s))`,
+        ...result.findings
+          .filter((finding) => result.verdict === "pass" || finding.severity === "Critical")
+          .slice(0, 10)
+          .map((finding) => `  [${finding.severity}] ${finding.title}`)
+      ]
+    case "answered":
+      return [
+        head,
+        ...result.answer.answer.split("\n").map((line) => `  ${line}`),
+        ...result.answer.anchors.map(
+          (anchor) =>
+            `  ${anchor.path}:${anchor.line}${anchor.endLine === undefined ? "" : `-${anchor.endLine}`} ${anchor.note}`
+        )
+      ]
+    case "failed":
+      return [`${head}: ${result.reason}`]
+  }
+}
+
 /** The result in a few lines, for a person at a terminal; `--json` prints the result itself. */
 export const describeUnitResult = (result: UnitResult, resultPath: string): string => {
   const head = `unit ${result.id} (${result.kind}): ${result.verdict}`
   const cost = `${result.rounds} round(s), ${result.cost.total} tokens${result.cost.estimated ? " (some estimated)" : ""}`
-  const lines =
-    result.verdict === "accepted"
-      ? [
-          result.commit === undefined
-            ? `${head}, left uncommitted: ${result.changed.join(", ") || "no change"}`
-            : `${head}, commit ${result.commit.slice(0, 12)}`
-        ]
-      : result.verdict === "question"
-        ? [
-            `${head} (${result.question.cause})`,
-            `  ${result.question.asked}`,
-            ...result.question.options.map((option) => `  - ${option}`),
-            ...result.question.evidence
-              .slice(0, 10)
-              .map((line) => `  > ${line.split("\n")[0] ?? ""}`),
-            "  answer with --answer <file> on the same brief"
-          ]
-        : [`${head}: ${result.reason}`]
-  return [...lines, `  ${cost} · base ${result.base.slice(0, 12)}`, `  ${resultPath}`].join("\n")
+  return [
+    ...verdictLines(result, head),
+    `  ${cost} · base ${result.base.slice(0, 12)}`,
+    `  ${resultPath}`
+  ].join("\n")
 }
 
 // ---- Where a unit keeps itself ------------------------------------------------
@@ -505,11 +633,12 @@ export const UnitResume = Schema.Union([
 export type UnitResume = typeof UnitResume.Type
 
 /**
- * Where a unit stands. The working phases run in order — red tests (code
- * only), a coding pass, the judge, the hand-back — and the judge sends a
- * change below its bar back for another coding pass while it has rounds.
- * `Asked` waits for an answer, outside any process; `Accepted` and
- * `Failed` are final.
+ * Where a unit stands. A writing unit's working phases run in order — red
+ * tests (code only), a coding pass, the judge, the hand-back — and the judge
+ * sends a change below its bar back for another coding pass while it has
+ * rounds. `Asked` waits for an answer, outside any process. A reading unit
+ * has one working phase, `Review` or `Explore`. `Accepted`, `Reviewed`,
+ * `Explored` and `Failed` are final.
  */
 export const UnitPhase = Schema.Union([
   Red,
@@ -517,15 +646,45 @@ export const UnitPhase = Schema.Union([
   Schema.TaggedStruct("Code", { entry: Schema.Int, task: Schema.String }),
   Judge,
   Commit,
+  /** The lenses and the judge read the brief's commits. */
+  Schema.TaggedStruct("Review", {}),
+  /** The agent answers the brief's question; its anchors are checked. */
+  Schema.TaggedStruct("Explore", {}),
   Schema.TaggedStruct("Asked", { resume: UnitResume, question: UnitQuestion }),
   Schema.TaggedStruct("Accepted", { commit: Schema.optionalKey(Schema.String) }),
+  Schema.TaggedStruct("Reviewed", {
+    verdict: Schema.Literals(["pass", "fail"]),
+    reviewed: ReviewedRange
+  }),
+  Schema.TaggedStruct("Explored", { answer: UnitAnswer }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
 ])
 export type UnitPhase = typeof UnitPhase.Type
+/** A phase a process works through, writing or reading. */
 export type WorkingPhase = Extract<
   UnitPhase,
+  { readonly _tag: "Red" | "Code" | "Judge" | "Commit" | "Review" | "Explore" }
+>
+/** The phases of a writing unit's loop. */
+export type WritingPhase = Extract<
+  WorkingPhase,
   { readonly _tag: "Red" | "Code" | "Judge" | "Commit" }
 >
+
+export const isWorkingPhase = (phase: UnitPhase): phase is WorkingPhase =>
+  phase._tag === "Red" ||
+  phase._tag === "Code" ||
+  phase._tag === "Judge" ||
+  phase._tag === "Commit" ||
+  phase._tag === "Review" ||
+  phase._tag === "Explore"
+
+/** A unit in a final phase has its verdict: the same brief returns it and runs nothing. */
+export const isFinalPhase = (phase: UnitPhase): boolean =>
+  phase._tag === "Accepted" ||
+  phase._tag === "Reviewed" ||
+  phase._tag === "Explored" ||
+  phase._tag === "Failed"
 
 export const UnitStateVersion = 1
 
@@ -581,10 +740,34 @@ export type UnitEvent =
     }
   /** Asked: the harness answered. */
   | { readonly _tag: "Answered"; readonly answer: string }
+  /** Review: the lenses and the judge read the commits, in `rounds` rounds. */
+  | {
+      readonly _tag: "Reviewed"
+      readonly verdict: "pass" | "fail"
+      readonly reviewed: ReviewedRange
+      readonly rounds: number
+    }
+  /** Explore: an answer whose anchors all exist, after `rounds` attempts. */
+  | { readonly _tag: "Explored"; readonly answer: UnitAnswer; readonly rounds: number }
+  /** Review or explore: the work could not be done, such as commits that do not resolve. */
+  | { readonly _tag: "Unable"; readonly reason: string; readonly rounds: number }
 
-/** The first phase of a new unit: the red tests for `code`, a coding pass for `fix`. */
-export const startingPhase = (brief: WritingBrief, task: string): UnitPhase =>
-  brief.kind === "code" ? { _tag: "Red" } : { _tag: "Code", entry: 1, task }
+/**
+ * The first phase of a new unit: the red tests for `code`, a coding pass
+ * for `fix`, the one reading phase for `review` and `explore`.
+ */
+export const startingPhase = (brief: UnitBrief, task: string): UnitPhase => {
+  switch (brief.kind) {
+    case "code":
+      return { _tag: "Red" }
+    case "fix":
+      return { _tag: "Code", entry: 1, task }
+    case "review":
+      return { _tag: "Review" }
+    case "explore":
+      return { _tag: "Explore" }
+  }
+}
 
 const codePass = (state: UnitState, task: string): UnitState =>
   new UnitState({
@@ -681,11 +864,29 @@ export const advance = (
         ? codePass(next, `${resume.task}\n${answered(event.answer, question.asked)}`)
         : new UnitState({ ...next, phase: resume })
     }
+    case "Reviewed":
+      return new UnitState({
+        ...state,
+        rounds: state.rounds + event.rounds,
+        phase: { _tag: "Reviewed", verdict: event.verdict, reviewed: event.reviewed }
+      })
+    case "Explored":
+      return new UnitState({
+        ...state,
+        rounds: state.rounds + event.rounds,
+        phase: { _tag: "Explored", answer: event.answer }
+      })
+    case "Unable":
+      return new UnitState({
+        ...state,
+        rounds: state.rounds + event.rounds,
+        phase: { _tag: "Failed", reason: event.reason }
+      })
   }
 }
 
 /** The result a settled state stands for; nothing while it still works. */
-export const unitResult = (state: UnitState, brief: WritingBrief): UnitResult | undefined => {
+export const unitResult = (state: UnitState, brief: UnitBrief): UnitResult | undefined => {
   const common = {
     id: state.id,
     runId: state.runs.at(-1) ?? state.runs[0],
@@ -693,22 +894,45 @@ export const unitResult = (state: UnitState, brief: WritingBrief): UnitResult | 
     ...(brief.swarm === undefined ? {} : { swarm: brief.swarm }),
     findings: state.findings,
     rounds: state.rounds,
-    cost: state.cost,
+    cost: state.cost
+  }
+  const phase = state.phase
+  if (brief.kind === "review") {
+    return phase._tag === "Reviewed"
+      ? {
+          kind: "review",
+          verdict: phase.verdict,
+          ...common,
+          judge: state.judge,
+          reviewed: phase.reviewed
+        }
+      : phase._tag === "Failed"
+        ? { kind: "review", verdict: "failed", ...common, reason: phase.reason }
+        : undefined
+  }
+  if (brief.kind === "explore") {
+    return phase._tag === "Explored"
+      ? { kind: "explore", verdict: "answered", ...common, answer: phase.answer }
+      : phase._tag === "Failed"
+        ? { kind: "explore", verdict: "failed", ...common, reason: phase.reason }
+        : undefined
+  }
+  const writing = {
+    ...common,
     gates: state.gates,
     judge: state.judge,
     frozen: state.frozen.map((file) => file.path),
     changed: state.changed
   }
-  const phase = state.phase
   switch (phase._tag) {
     case "Accepted":
       return phase.commit === undefined
-        ? { kind: brief.kind, verdict: "accepted", ...common }
-        : { kind: brief.kind, verdict: "accepted", ...common, commit: phase.commit }
+        ? { kind: brief.kind, verdict: "accepted", ...writing }
+        : { kind: brief.kind, verdict: "accepted", ...writing, commit: phase.commit }
     case "Asked":
-      return { kind: brief.kind, verdict: "question", ...common, question: phase.question }
+      return { kind: brief.kind, verdict: "question", ...writing, question: phase.question }
     case "Failed":
-      return { kind: brief.kind, verdict: "failed", ...common, reason: phase.reason }
+      return { kind: brief.kind, verdict: "failed", ...writing, reason: phase.reason }
     default:
       return undefined
   }

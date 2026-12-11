@@ -1381,7 +1381,7 @@ const unitCommand = Command.make(
     brief: Flag.String("brief").pipe(
       Flag.optional,
       Flag.withDescription(
-        "The unit's brief: a JSON file with kind, id, goal or findings, owned paths, gates"
+        "The unit's brief: a JSON file with kind (code, fix, review, explore), id and its kind's fields"
       )
     ),
     answer: Flag.String("answer").pipe(
@@ -1413,7 +1413,7 @@ const unitCommand = Command.make(
     ])
 ).pipe(
   Command.withDescription(
-    "Run one unit for an outer harness on a typed brief (ADR 0066): exit 0 accepted, 2 question, 3 failed, 4 no verdict"
+    "Run one unit for an outer harness on a typed brief (ADR 0066): exit 0 accepted, pass or answered, 1 a review's fail, 2 question, 3 failed, 4 no verdict"
   )
 )
 
