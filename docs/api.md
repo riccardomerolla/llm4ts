@@ -86,6 +86,9 @@ exports no module. The following modules are the main entry points.
   - When to use: long-running, dogfood-style plans where an ever-growing
     shared transcript would otherwise degrade context quality across many
     tasks.
+    `ImplementPlanOptions.commit: false` leaves each task's changes
+    uncommitted once its gates pass, for a caller that commits once itself
+    (a unit, ADR 0066); the default commits every task.
 - `@llm4ts/flow/FlowContext` and `FlowEvents`: workflow dependencies and event
   protocol.
 - `@llm4ts/flow/Chat`: atomic, serialized conversation history for coding
@@ -170,7 +173,49 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   `EpicStoriesRedPhase` (ADR 0062): the epic-stories program
   (`runEpicStories`, its `EpicStoriesOptions`, the planner, the judge, the
   gates, the flags), its debt and hardening policy, and the red phase. A
-  flow built on it passes its own folder as `flowDir`.
+  flow built on it passes its own folder as `flowDir`. A policy sees one
+  round of the run as `EpicRound` (the epic's plan or one refine round;
+  `EpicUnitContext` until ADR 0066). The red phase reads a `RedPhaseSubject`
+  (id, title, acceptance criteria) and a `TestBench` (files, app folder,
+  test gate), so a unit calls it as a story does. `Perimeter` takes
+  `PerimeterBounds` and names what to restore from; `Gates.changeGates`
+  composes the target's gates, the perimeter, the oracle guard, owned paths
+  and frozen tests from effects, and `gateRunsIn` answers each gate's own
+  result.
+- `@llm4ts/flow/Unit` and `UnitRun` (ADR 0066): units, one small verified
+  run an outer harness launches on a typed brief.
+  - `UnitBrief` is a union by `kind`: `code` (goal, acceptance, owned,
+    readFirst), `fix` (findings and/or a failing command, owned), `review`
+    (commits) and `explore` (a question). Every brief carries `id`, and may
+    carry `coder`, `pack`, `gates`, `test`, `limits` (`fixRounds`,
+    `minutes`, `questions`), `handBack` (`commit` or `dirty`) and `swarm`.
+    `decodeBrief` reads one; `briefHash` covers kind, goal or findings,
+    acceptance, owned paths, gates, test and pack.
+  - `UnitResult` is a union of `kind` × `verdict` (`accepted`, `question`,
+    `failed` for the writing kinds), each with the run id, base commit,
+    findings, rounds, cost, gates, judge dimensions, frozen tests and
+    changed paths; `accepted` adds `commit` unless `handBack: dirty`, and
+    `question` carries a `UnitQuestion` (cause, asked, options, evidence).
+    `unitExitCode` maps a verdict to 0, 1, 2 or 3; a unit that never
+    reached one exits `unitRefusedExitCode` (4).
+  - `UnitState` is saved at `.llm4ts/units/<id>/state.json` after every
+    phase. `UnitPhase` is one tagged union (`Red`, `Code`, `Judge`,
+    `Commit`, `Asked`, `Accepted`, `Failed`) and `advance(state, event,
+limits)` is the whole state machine.
+  - The refusals are tagged errors: `UnitBriefInvalid`, `UnitBriefChanged`,
+    `UnitNested`, `UnitGatesMissing`, `UnitKindUnavailable` and
+    `UnitCheckoutDirty`.
+  - `UnitRun.runWritingUnit` runs a `code` or `fix` unit from its state:
+    red tests frozen by hash, coding passes through `implementPlanFlow`
+    with `commit: false`, the gates with perimeter, oracle guard and frozen
+    tests, the judge on the pack's dimensions or `unitDimensions`, and one
+    commit or none. The red phase, the gate commands and the cost reader
+    are given to it.
+- `@llm4ts/runner/Unit`: `runUnit`, the `unit` flow's wiring. It refuses
+  before any agent starts, opens the brief's pack, seats the agents with
+  `LLM4TS_UNIT` set, holds the writer lock (ADR 0058), and charges the unit
+  with every seat the run's cost tracker saw; `parseUnitFlags` reads
+  `--brief`, `--answer`, `--json` and `--repo`.
 - `@llm4ts/flow/PrSummary`: structured pull-request titles and bodies.
 - `@llm4ts/flow/Judgment` (ADR 0017): what a flow does with a judgment.
   `JudgmentMode` is `observe | advise | act`, defaulting to observe whenever

@@ -41,6 +41,28 @@ process effects remain injected.
 implementations, connector registration, scoped terminal/trace/cost consumers,
 and CLI parsing. Protocol stdout is isolated from terminal output.
 
+## Units
+
+A unit (ADR 0066) is one run of the `unit` flow on a typed brief, in the
+checkout an outer harness gives it, with no worktree and no branch. The
+harness plans; llm4ts keeps no queue of units. The values and the state
+machine are in `@llm4ts/flow/Unit`, the loop of a writing unit in
+`@llm4ts/flow/UnitRun`, and the runner's part, `@llm4ts/runner/Unit`, is
+wiring: flags, refusals, pack, seats, cost.
+
+```text
+Red → Code(entry) → Judge → Commit → Accepted
+          ↑           │
+          └─ revise ──┘   gates or judge still red, or out of time → Asked
+Asked ── answer ──→ Code(entry + 1)        too many questions → Failed
+```
+
+The state is saved after every phase, so a process that stops anywhere,
+asks, or runs out of time resumes from `.llm4ts/units/<id>/state.json`.
+The red tests are frozen by a hash per file, not a commit; a unit commits
+once after its judge passes, or never with `handBack: dirty`. Every agent a
+unit starts carries `LLM4TS_UNIT`, and `llm4ts unit` refuses under it.
+
 ## Modernization phases and kits
 
 The six modernization phases are the `modernize-*` flow scripts shipped in
@@ -73,7 +95,11 @@ readers of finished and running runs live here too:
 `Costs`, `Profile`, `Watch`, `RunReaders` and `StoryReaders` back
 `llm4ts costs`, `profile`, `watch` and the operator's run and story views.
 They read traces and boards with `@llm4ts/flow` and present events with
-`@llm4ts/runner/EventPresentation`. `llm4ts chat` (ADR 0052) is a loop in
+`@llm4ts/runner/EventPresentation`. `llm4ts unit` (ADR 0066) launches the
+built-in `unit` flow as `llm4ts run` does and exits with the unit's code;
+it reads its own arguments so that no usage error exits 2, the code of a
+question, and `--drop <id>` removes `.llm4ts/units/<id>/` in process.
+`llm4ts chat` (ADR 0052) is a loop in
 the shell over the operator's run supervisor (ADR 0041): `ChatLoop` polls a
 Google Chat space through `@llm4ts/flow/GoogleChatTool`, hands each request
 to the bundled read-only `chief` flow for one typed `ChiefAction`, acts on

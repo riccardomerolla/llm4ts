@@ -84,7 +84,9 @@ The design:
 
    The process exits 0 on `accepted`, `pass` or `answered`, 1 on a review's
    `fail`, 2 on `question` and 3 on `failed`. With no result file the unit
-   never got as far as a verdict.
+   never got as far as a verdict, and the process exits 4: a refusal, a
+   malformed call, or a run that broke off. (Added in the build: without a
+   code of its own, a usage error exited 2, a question's code.)
 
 3. **A question is a result.** When the gates or the judge stay red after
    the unit's rounds, the verdict is `question` and the result carries a
@@ -100,7 +102,9 @@ The design:
      resumed unit starts a new clock. A timeout counts as one of the
      unit's questions.
    - The brief's hash covers what the work is: kind, goal or findings,
-     acceptance criteria, owned paths and gates. The same id with the same
+     acceptance criteria, owned paths and gates. The gates include the
+     test command and the pack the gates may come from (settled in the
+     build). The same id with the same
      hash resumes the unit, or returns its result when it has a final one.
      The same id with another hash is refused with the typed
      `UnitBriefChanged`. The coder, the limits, `handBack` and `swarm` are
@@ -124,7 +128,10 @@ The design:
    checkout already had, and the result names it. With `dirty` it leaves
    the changes uncommitted and lists the files. A unit that is not
    `accepted` commits nothing: its tests and code stay uncommitted in the
-   working tree, where a resume finds them. Two things follow:
+   working tree, where a resume finds them. A new writing unit refuses a
+   checkout with uncommitted changes (`UnitCheckoutDirty`): they would be
+   swept into its commit and charged to its perimeter (settled in the
+   build). Two things follow:
    - `implementPlanFlow` gains an option that leaves out its commit at the
      end of a task. The unit commits itself.
    - The freeze is not a commit. `UnitState` records a hash per frozen

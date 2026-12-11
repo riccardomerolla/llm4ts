@@ -86,6 +86,11 @@ and [ADR 0051](docs/adr/0051-web-watch.md).
 <story>` runs a failed story again, `inbox skip <story> --reason …`
   leaves one out; an MCP client does the same with `story_retry` and
   `story_skip`: [ADR 0057](docs/adr/0057-control-inbox.md).
+- `llm4ts unit --brief brief.json`: one small verified change for a coding
+  harness that plans its own work (Claude Code, agy, pi). Red tests, code,
+  gates, review and judge in the checkout it is given, then one commit or
+  none; a unit that needs a decision exits 2 with its question and resumes
+  from `--answer`: [ADR 0066](docs/adr/0066-units-for-an-outer-harness.md).
 - `llm4ts chat --space <space>`: a Chief of Staff in a Google Chat space
   answers `/bot` questions about the repository's runs, starts flows and
   posts their progress, through the `gws` CLI and your own login:
