@@ -9,6 +9,14 @@ import { join } from "node:path"
 
 type Environment = Readonly<Record<string, string | undefined>>
 
+/** The server's name in every harness, and the skill's folder name. */
+export const serverName = "llm4ts"
+export const skillName = "swarming-with-llm4ts"
+
+/** What starts the server, as setup and every plugin write it; setup adds a `--repo` per repository. */
+export const serverCommand = "llm4ts"
+export const serverArgs: ReadonlyArray<string> = ["mcp", "--stdio", "--allow-run"]
+
 /** A JSON value, as a server entry is made of. */
 export type Json =
   string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json }

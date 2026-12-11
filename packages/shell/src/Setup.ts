@@ -21,14 +21,20 @@ import { PersistenceError } from "@llm4ts/flow/FlowError"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { nodePlainFileStore } from "@llm4ts/runner/NodePlainFileStore"
 import { contentHash } from "./ConfigTrust.ts"
-import { harnessFor, harnessIds, type HarnessRow, type Json, type JsonObject } from "./Harnesses.ts"
+import {
+  harnessFor,
+  harnessIds,
+  serverArgs,
+  serverCommand,
+  serverName,
+  skillName,
+  type HarnessRow,
+  type Json,
+  type JsonObject
+} from "./Harnesses.ts"
 import { ShellUsageError } from "./ShellErrors.ts"
 
 type Environment = Readonly<Record<string, string | undefined>>
-
-/** The server's name in every harness, and the skill's folder name. */
-export const serverName = "llm4ts"
-export const skillName = "swarming-with-llm4ts"
 
 export interface SetupRequest {
   readonly harness: string
@@ -452,8 +458,8 @@ export const planSetup = (
       (): Readonly<Record<string, string>> => ({})
     )
     const repos = request.repos.map((repo) => resolve(deps.cwd, repo))
-    const args = ["mcp", "--stdio", "--allow-run", ...repos.flatMap((repo) => ["--repo", repo])]
-    const entry = harness.entry("llm4ts", args)
+    const args = [...serverArgs, ...repos.flatMap((repo) => ["--repo", repo])]
+    const entry = harness.entry(serverCommand, args)
     const skill = yield* deps.skill
     const steps = [
       yield* serverStep(harness, deps, entry, record, request.force),
