@@ -8,12 +8,14 @@ import { TraceLine } from "@llm4ts/flow/FlowRecorder"
 import {
   OperatorRun,
   ReadFailed,
+  UnitOutcome,
   UnknownEpic,
   UnknownRun,
   type OperatorRunState
 } from "@llm4ts/flow/OperatorSchemas"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
 import { readTrace } from "@llm4ts/flow/Replay"
+import { UnitResult, unitDir, unitExitCode, unitResultPath } from "@llm4ts/flow/Unit"
 import { TraceUnreadable } from "./RunReaders.ts"
 import type { OperatorConfig } from "./OperatorConfig.ts"
 import type { RunSupervisorShape } from "./RunSupervisor.ts"
@@ -139,6 +141,7 @@ export const traceState = (head: TraceHead | undefined): OperatorRunState =>
 
 export interface ResolvedRun {
   readonly runId: string
+  /** The checkout the run works in: the repository's, or the worktree a unit ran in. */
   readonly repo: Repo
   readonly flow: string
   readonly state: OperatorRunState
@@ -165,7 +168,7 @@ export const resolveRun = (
       }
       return {
         runId,
-        repo,
+        repo: { id: repo.id, path: supervised.checkout ?? repo.path },
         flow: supervised.flow,
         state: supervised.state,
         tracePath: supervised.tracePath,
@@ -271,3 +274,93 @@ export const tracePending = (
           TraceUnreadable.make({ path: run.tracePath, message: describeFlowError(error) })
         )
       )
+
+const decodeUnitResult = Schema.decodeUnknownEffect(Schema.fromJsonString(UnitResult))
+
+const isActive = (state: OperatorRunState): boolean => state === "starting" || state === "running"
+
+/** The last non-blank lines of a log, joined: what a run said before it ended. */
+const tailOf = (text: string | undefined, count: number): string =>
+  (text ?? "")
+    .split(/\r?\n/u)
+    .filter((line) => line.trim().length > 0)
+    .slice(-count)
+    .join("\n")
+
+/**
+ * Where a unit run this server started stands (ADR 0066). The result file
+ * counts when this run wrote it, or when the run ended with the exit code of
+ * the final result it found there (a settled unit asked again). A run that
+ * ended any other way reached no verdict, and its stderr says why.
+ */
+export const unitOutcomeOf = (
+  deps: Pick<RunLookupDeps, "config" | "files">,
+  run: OperatorRun
+): Effect.Effect<UnitOutcome, UnknownRun | ReadFailed> =>
+  Effect.gen(function* () {
+    const unit = run.unit
+    const repo = deps.config.repos.find((candidate) => candidate.id === run.repo)
+    if (unit === undefined || repo === undefined) {
+      return yield* UnknownRun.make({
+        message: `run ${run.runId} is not a unit this server serves`
+      })
+    }
+    const path = unitResultPath(unitDir(run.checkout ?? repo.path, unit.id))
+    const text = yield* deps.files.read(path).pipe(Effect.mapError(readFailed))
+    const found =
+      text === undefined
+        ? undefined
+        : yield* decodeUnitResult(text).pipe(
+            Effect.mapError((error) =>
+              ReadFailed.make({ message: `${path}: not a unit result: ${error.message}` })
+            )
+          )
+    const active = isActive(run.state)
+    const result =
+      found !== undefined &&
+      (found.runId === run.runId || (!active && run.exitCode === unitExitCode(found)))
+        ? found
+        : undefined
+    const head = `unit ${unit.id} (${unit.kind})`
+    const exit = run.exitCode === undefined ? "" : ` (exit ${run.exitCode})`
+    if (result !== undefined) {
+      return UnitOutcome.make({
+        runId: run.runId,
+        unit: unit.id,
+        kind: unit.kind,
+        state: run.state,
+        ...(run.exitCode === undefined ? {} : { exitCode: run.exitCode }),
+        result,
+        summary: `${head}: ${result.verdict}${exit}`
+      })
+    }
+    if (active) {
+      return UnitOutcome.make({
+        runId: run.runId,
+        unit: unit.id,
+        kind: unit.kind,
+        state: run.state,
+        summary: `${head} is ${run.state}`
+      })
+    }
+    const stderr =
+      run.logDir.length === 0
+        ? undefined
+        : yield* deps.files.read(join(run.logDir, "stderr.log")).pipe(Effect.mapError(readFailed))
+    const refusal = tailOf(stderr, 5)
+    return UnitOutcome.make({
+      runId: run.runId,
+      unit: unit.id,
+      kind: unit.kind,
+      state: run.state,
+      ...(run.exitCode === undefined ? {} : { exitCode: run.exitCode }),
+      ...(refusal.length === 0 ? {} : { refusal }),
+      summary: `${head} ended with no verdict${exit}${
+        refusal.length === 0 ? "" : `: ${refusal.split("\n").at(-1) ?? ""}`
+      }`
+    })
+  })
+
+/** Whether a unit run has its answer: a result, or an end without one. */
+export const unitSettled = (outcome: UnitOutcome): boolean =>
+  outcome.result !== undefined || !isActive(outcome.state)

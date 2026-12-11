@@ -5,6 +5,7 @@ import { BoardStatus } from "./BoardSync.ts"
 import { CostReport } from "./CostReport.ts"
 import { RunOutcome } from "./FlowRecorder.ts"
 import { StoryStatus } from "./Stories.ts"
+import { UnitResult, type UnitKind } from "./Unit.ts"
 
 /** Where a run the operator started stands, as the registry last recorded it. */
 export const OperatorRunState = Schema.Literals([
@@ -32,6 +33,19 @@ export const OperatorKnobs = Schema.Struct({
 })
 export type OperatorKnobs = typeof OperatorKnobs.Type
 
+/** What a run started by `start_unit` is (ADR 0066): its unit, its kind and its swarm. */
+export const OperatorUnit = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals([
+    "code",
+    "fix",
+    "review",
+    "explore"
+  ] as const satisfies ReadonlyArray<UnitKind>),
+  swarm: Schema.optionalKey(Schema.String)
+})
+export type OperatorUnit = typeof OperatorUnit.Type
+
 /** One registry record: a run the operator started, appended on every state change. */
 export class OperatorRun extends Schema.Class<OperatorRun>("OperatorRun")({
   runId: Schema.String,
@@ -47,7 +61,10 @@ export class OperatorRun extends Schema.Class<OperatorRun>("OperatorRun")({
   exitCode: Schema.optionalKey(Schema.Int),
   signal: Schema.optionalKey(Schema.String),
   endedAt: Schema.optionalKey(Schema.Number),
-  requestId: Schema.optionalKey(Schema.String)
+  requestId: Schema.optionalKey(Schema.String),
+  /** The worktree of the repository the run works in; the repository's own checkout when absent. */
+  checkout: Schema.optionalKey(Schema.String),
+  unit: Schema.optionalKey(OperatorUnit)
 }) {}
 
 export const decodeOperatorRunLine = Schema.decodeUnknownOption(Schema.fromJsonString(OperatorRun))
@@ -179,6 +196,28 @@ export class CostsOut extends Schema.Class<CostsOut>("CostsOut")({
   differs: Schema.Boolean
 }) {}
 
+/** Where a unit run stands for its harness: its result once written, or why it ended with none. */
+export class UnitOutcome extends Schema.Class<UnitOutcome>("UnitOutcome")({
+  runId: Schema.String,
+  unit: Schema.String,
+  kind: OperatorUnit.fields.kind,
+  state: OperatorRunState,
+  exitCode: Schema.optionalKey(Schema.Int),
+  /** The unit's result: written by this run, or the final one it found and answered with. */
+  result: Schema.optionalKey(UnitResult),
+  /** A run that ended with no result never reached a verdict: its stderr's last lines say why. */
+  refusal: Schema.optionalKey(Schema.String),
+  summary: Schema.String
+}) {}
+
+export class UnitsWaitResult extends Schema.Class<UnitsWaitResult>("UnitsWaitResult")({
+  /** The first of the runs to settle; absent when the wait timed out. */
+  settled: Schema.optionalKey(UnitOutcome),
+  /** The other runs asked for, in their order: the next call returns one that has settled. */
+  pending: Schema.Array(Schema.String),
+  summary: Schema.String
+}) {}
+
 export class UnknownRepo extends Schema.TaggedError<UnknownRepo>()("UnknownRepo", {
   message: Schema.String
 }) {}
@@ -208,6 +247,11 @@ export class InvalidKnob extends Schema.TaggedError<InvalidKnob>()("InvalidKnob"
 export class RunInProgress extends Schema.TaggedError<RunInProgress>()("RunInProgress", {
   message: Schema.String,
   runId: Schema.String
+}) {}
+
+/** A `path` that is not a checkout `git worktree list` names for the repository. */
+export class UnknownCheckout extends Schema.TaggedError<UnknownCheckout>()("UnknownCheckout", {
+  message: Schema.String
 }) {}
 
 /** An epic id that is not a folder under the repository's `.llm4ts/epics/`. */

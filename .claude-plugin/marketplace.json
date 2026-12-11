@@ -29,6 +29,11 @@
       "name": "configuring-soap-flows",
       "source": "./skills/configuring-soap-flows",
       "description": "Configure and run llm4ts's soap-ace flows against a real ESB: environments, proxies, trusted chains, WS-Security and SAML tokens from an STS."
+    },
+    {
+      "name": "swarming-with-llm4ts",
+      "source": "./skills/swarming-with-llm4ts",
+      "description": "Split coding work into waves of llm4ts units (code, fix, review, explore), one git worktree per writing unit, over the llm4ts MCP tools or `llm4ts unit`."
     }
   ]
 }

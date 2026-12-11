@@ -335,36 +335,59 @@ const costOf = (report: {
   readonly estimated: { readonly costUsd?: number }
 }): number => (report.measured.costUsd ?? 0) + (report.estimated.costUsd ?? 0)
 
+/** A run whose costs are read: its trace, and the ledger its line may be in. */
+export interface RunCostSource {
+  readonly tracePath: string
+  readonly ledgerPath: string
+  readonly runId: string
+}
+
 /**
- * One run's costs: its trace folded and topped up from its `costs.jsonl`
- * line (`CostReport.reconcileWithLedger`), so `total` is what the run itself
- * printed even when the trace lost lines; `fromLedger` is how much of it the
- * ledger supplied. `differs` is left for a trace that says more than the
- * ledger, which no line can fill.
+ * Runs' costs as one (a single run, or a swarm's units): each trace folded
+ * and topped up from its run's `costs.jsonl` line
+ * (`CostReport.reconcileWithLedger`), so `total` is what the runs themselves
+ * printed even when a trace lost lines; `fromLedger` is how much of it the
+ * ledger supplied. `ledger` is the ledger lines' sum when every run has one.
+ * `differs` is left for a run whose trace says more than its ledger line,
+ * which no line can fill.
  */
-export const costsOfRun = (
+export const costsOfRuns = (
   files: PlainFileStoreShape,
-  tracePath: string,
-  ledgerPath: string,
-  runId: string
+  runs: ReadonlyArray<RunCostSource>
 ): Effect.Effect<CostsOut, TraceUnreadable> =>
   Effect.gen(function* () {
-    const lines = yield* readLines(files, tracePath)
-    const traced = usageSamplesFromTrace(lines)
-    const records = yield* loadCostLedger(files, ledgerPath).pipe(
-      Effect.mapError(unreadable(ledgerPath))
+    const parts = yield* Effect.forEach(runs, (run) =>
+      Effect.gen(function* () {
+        const traced = usageSamplesFromTrace(yield* readLines(files, run.tracePath))
+        const records = yield* loadCostLedger(files, run.ledgerPath).pipe(
+          Effect.mapError(unreadable(run.ledgerPath))
+        )
+        const record = records.find((candidate) => candidate.runId === run.runId)
+        const reconciled =
+          record === undefined ? traced : reconcileWithLedger(traced, [record]).samples
+        return {
+          traced,
+          reconciled,
+          total: costOf(buildCostReport(reconciled)),
+          ledger: record?.totalCostUsd
+        }
+      })
     )
-    const record = records.find((candidate) => candidate.runId === runId)
-    const reconciled = record === undefined ? traced : reconcileWithLedger(traced, [record]).samples
-    const report = buildCostReport(reconciled)
+    const report = buildCostReport(parts.flatMap((part) => part.reconciled))
     const total = costOf(report)
-    const fromLedger = total - costOf(buildCostReport(traced))
-    const ledger = record?.totalCostUsd
+    const fromLedger = total - costOf(buildCostReport(parts.flatMap((part) => part.traced)))
+    const ledgers = parts.flatMap((part) => (part.ledger === undefined ? [] : [part.ledger]))
+    const ledger =
+      parts.length > 0 && ledgers.length === parts.length
+        ? ledgers.reduce((sum, value) => sum + value, 0)
+        : undefined
     return CostsOut.make({
       report,
       total,
       ...(ledger === undefined ? {} : { ledger }),
       ...(fromLedger > ledgerTolerance ? { fromLedger } : {}),
-      differs: ledger !== undefined && Math.abs(total - ledger) > ledgerTolerance
+      differs: parts.some(
+        (part) => part.ledger !== undefined && Math.abs(part.total - part.ledger) > ledgerTolerance
+      )
     })
   })

@@ -190,6 +190,48 @@ cmd_cli() {
   return "$status"
 }
 
+# An MCP client session against `llm4ts mcp --stdio`, its tool calls from a
+# script file (mcp-client.mjs), in the same clean environment as `cli`.
+cmd_mcp() {
+  local id="$1" label="$2"
+  shift 2
+  local sandbox evidence
+  sandbox="$(sandbox_dir "$id")"
+  evidence="$(evidence_dir "$id")"
+  local extra=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    case "$1" in
+      *=*) extra+=("$1") ;;
+      *) die "before '--' only KEY=VALUE pairs are allowed, got '$1'" ;;
+    esac
+    shift
+  done
+  [ "${1:-}" = "--" ] || die "usage: verify.sh mcp <run> <label> [KEY=VALUE ...] -- <script.json> [llm4ts mcp args]"
+  shift
+  local script="${1:-}"
+  [ -f "$script" ] || die "no script '$script'"
+  shift
+  [ -e "$evidence/$label.exit" ] && die "label '$label' already used in run '$id'"
+  cp "$script" "$evidence/$label.script.json"
+  printf 'llm4ts mcp --stdio --allow-run --repo %q' "$sandbox/repo" >"$evidence/$label.cmd"
+  printf ' %q' "$@" >>"$evidence/$label.cmd"
+  printf '\n' >>"$evidence/$label.cmd"
+
+  local status=0
+  (cd "$sandbox/repo" && env -i \
+    PATH="$sandbox/bin:$PATH" HOME="$sandbox/home" TMPDIR="${TMPDIR:-/tmp}" \
+    TERM=dumb LANG="${LANG:-en_US.UTF-8}" NO_COLOR=1 LLM4TS_CODER=claude \
+    ${extra[@]+"${extra[@]}"} \
+    node "$here/mcp-client.mjs" "$cli" "$script" -- \
+    mcp --stdio --allow-run --repo "$sandbox/repo" "$@") \
+    >"$evidence/$label.stdout" 2>"$evidence/$label.stderr" || status=$?
+  echo "$status" >"$evidence/$label.exit"
+
+  cat "$evidence/$label.stdout"
+  echo "[$label] exit $status -> ${evidence#"$repo_root"/}/$label.{cmd,script.json,stdout,stderr,exit}" >&2
+  return "$status"
+}
+
 cmd_snapshot() {
   local id="$1" label="$2"
   local sandbox evidence
@@ -230,6 +272,8 @@ verify.sh path <run> repo|evidence|sandbox
 verify.sh stub <run> <name|file.cjs>  install a stub `claude` that answers from a responder
 verify.sh cli <run> <label> [KEY=VALUE ...] -- <llm4ts args>
                                      run the CLI in the sandbox repo; records cmd/stdout/stderr/exit
+verify.sh mcp <run> <label> [KEY=VALUE ...] -- <script.json> [llm4ts mcp args]
+                                     an MCP session on `llm4ts mcp --stdio --allow-run`; records each call
 verify.sh snapshot <run> <label>     record the sandbox repo's git log, status and file list
 verify.sh cleanup <run>              remove the sandbox, keep the evidence
 EOF
@@ -238,6 +282,6 @@ EOF
 command="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$command" in
-  build | doctor | new | path | stub | cli | snapshot | cleanup | help) "cmd_$command" "$@" ;;
+  build | doctor | new | path | stub | cli | mcp | snapshot | cleanup | help) "cmd_$command" "$@" ;;
   *) die "unknown command '$command'; see: verify.sh help" ;;
 esac

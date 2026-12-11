@@ -55,6 +55,9 @@ Red → Code(entry) → Judge → Commit → Accepted
           ↑           │
           └─ revise ──┘   gates or judge still red, or out of time → Asked
 Asked ── answer ──→ Code(entry + 1)        too many questions → Failed
+
+Review  → Reviewed (pass | fail)     commits unreadable, out of time → Failed
+Explore → Explored (answered)        no anchored answer, out of time → Failed
 ```
 
 The state is saved after every phase, so a process that stops anywhere,
@@ -62,6 +65,18 @@ asks, or runs out of time resumes from `.llm4ts/units/<id>/state.json`.
 The red tests are frozen by a hash per file, not a commit; a unit commits
 once after its judge passes, or never with `handBack: dirty`. Every agent a
 unit starts carries `LLM4TS_UNIT`, and `llm4ts unit` refuses under it.
+`review` and `explore` units share that lifecycle (one function in
+`UnitRun.ts`) and write nothing: they take no writer lock, run with no
+roster and on read-only seats, so they run beside a writing unit.
+
+The operator server (ADR 0041) starts units too. `start_unit` runs the
+`unit` flow in the registered repository's checkout or in a worktree that
+`git worktree list` names for it, with the brief and answer written to the
+run's log folder. Its supervisor counts writers per checkout, so writing
+units in separate worktrees of one repository run at once; `units_wait`
+reads each run's `result.json` until the first settles. `llm4ts setup
+<harness>` installs the server and the `swarming-with-llm4ts` skill in a
+harness from one table of harness layouts (`Harnesses.ts`).
 
 ## Modernization phases and kits
 
@@ -99,6 +114,9 @@ They read traces and boards with `@llm4ts/flow` and present events with
 built-in `unit` flow as `llm4ts run` does and exits with the unit's code;
 it reads its own arguments so that no usage error exits 2, the code of a
 question, and `--drop <id>` removes `.llm4ts/units/<id>/` in process.
+`llm4ts setup <harness>` (`Setup.ts`) writes the MCP entry and copies the
+skill shipped in `packages/shell/skills/`, recording a hash of what it
+wrote so it never overwrites another's entry without `--force`.
 `llm4ts chat` (ADR 0052) is a loop in
 the shell over the operator's run supervisor (ADR 0041): `ChatLoop` polls a
 Google Chat space through `@llm4ts/flow/GoogleChatTool`, hands each request

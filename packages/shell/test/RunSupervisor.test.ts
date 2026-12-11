@@ -22,6 +22,7 @@ import {
   operatorStateDir
 } from "@llm4ts/shell/RunSupervisor"
 import type { StartRun, SupervisorOptions, SupervisorRepo } from "@llm4ts/shell/RunSupervisor"
+import type { CodeBrief, UnitBrief } from "@llm4ts/flow/Unit"
 import { WriterHolder, type LiveHolder } from "@llm4ts/flow/WriterLock"
 
 const environment = { HOME: "/home/op", XDG_STATE_HOME: "/state" }
@@ -63,6 +64,23 @@ const setup = (
     )
     return { memory, fake, supervisor, registry }
   })
+
+const codeUnit = (id: string, swarm?: string): CodeBrief => ({
+  kind: "code",
+  id,
+  goal: "Add multiply",
+  acceptance: ["multiply(3, 4) returns 12"],
+  owned: ["calc.mjs"],
+  gates: [["node", "--test"]],
+  ...(swarm === undefined ? {} : { swarm })
+})
+
+/** A unit's start in `checkout` (the repository's own when undefined). */
+const unitIn = (checkout: string | undefined, brief: UnitBrief): StartRun => ({
+  ...request("unit"),
+  ...(checkout === undefined ? {} : { checkout }),
+  unit: { brief }
+})
 
 describe("operatorStateDir", () => {
   it("uses XDG_STATE_HOME, falling back to ~/.local/state when empty", () => {
@@ -354,6 +372,105 @@ describe("RunSupervisor", () => {
         yield* fake.exit(retro.pid ?? 0, { code: 0, signal: undefined })
       })
     )
+  )
+
+  it.effect(
+    "a unit runs in its checkout on a brief file, and writes alone only in that checkout",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const asked: Array<string> = []
+          const running: Array<number> = []
+          const { fake, supervisor, memory } = yield* setup(
+            {},
+            {
+              writerHolder: (checkout) => {
+                asked.push(checkout)
+                return Effect.succeed(undefined)
+              }
+            }
+          )
+          // Every child exits, whatever an assertion says, so the scope closes at once.
+          yield* Effect.addFinalizer(() =>
+            Effect.forEach(running, (pid) => fake.exit(pid, { code: 0, signal: undefined }), {
+              discard: true
+            })
+          )
+          const start = (unitStart: StartRun) =>
+            Effect.tap(supervisor.start(unitStart), (run) =>
+              Effect.sync(() => running.push(run.pid ?? 0))
+            )
+          const a = yield* start(unitIn("/work/app.worktrees/a", codeUnit("a")))
+          const b = yield* start({
+            ...unitIn("/work/app.worktrees/b", codeUnit("b", "wave-1")),
+            unit: { brief: codeUnit("b", "wave-1"), answer: "use the * operator" }
+          })
+          // Two writing units in two worktrees of one repository both start.
+          assert.deepStrictEqual(asked, ["/work/app.worktrees/a", "/work/app.worktrees/b"])
+          const [first, second] = yield* fake.started
+          assert.strictEqual(first?.cwd, "/work/app.worktrees/a")
+          assert.deepStrictEqual(first?.args, [
+            "--brief",
+            `/state/llm4ts/mcp/app/runs/${a.runId}/brief.json`,
+            "--json"
+          ])
+          assert.deepStrictEqual(second?.args, [
+            "--brief",
+            `/state/llm4ts/mcp/app/runs/${b.runId}/brief.json`,
+            "--answer",
+            `/state/llm4ts/mcp/app/runs/${b.runId}/answer.md`,
+            "--json"
+          ])
+          assert.strictEqual(
+            a.tracePath,
+            `/work/app.worktrees/a/.llm4ts/trace-${a.startedAt}.jsonl`
+          )
+          assert.strictEqual(a.checkout, "/work/app.worktrees/a")
+          assert.deepStrictEqual(a.unit, { id: "a", kind: "code" })
+          assert.deepStrictEqual(b.unit, { id: "b", kind: "code", swarm: "wave-1" })
+          const files = yield* memory.files
+          assert.include(
+            files[`/state/llm4ts/mcp/app/runs/${a.runId}/brief.json`] ?? "",
+            '"id": "a"'
+          )
+          assert.strictEqual(
+            files[`/state/llm4ts/mcp/app/runs/${b.runId}/answer.md`],
+            "use the * operator"
+          )
+
+          // A second writer in a busy checkout is refused; a reading unit, or
+          // the same writer in the repository's own checkout, is not.
+          const busy = yield* supervisor
+            .start(unitIn("/work/app.worktrees/a", codeUnit("c")))
+            .pipe(Effect.flip)
+          assert.instanceOf(busy, RunInProgress)
+          if (busy instanceof RunInProgress) {
+            assert.strictEqual(busy.runId, a.runId)
+            assert.include(busy.message, "/work/app.worktrees/a already runs unit")
+          }
+          const review = yield* start(
+            unitIn("/work/app.worktrees/a", { kind: "review", id: "r", commits: "HEAD" })
+          )
+          const main = yield* start(unitIn(undefined, codeUnit("main")))
+          assert.isUndefined(main.checkout)
+          assert.strictEqual(main.tracePath, `/work/app/.llm4ts/trace-${main.startedAt}.jsonl`)
+          // Neither the refused writer nor the reading unit asked for the lock.
+          assert.deepStrictEqual(asked, [
+            "/work/app.worktrees/a",
+            "/work/app.worktrees/b",
+            "/work/app"
+          ])
+
+          // Two processes on one unit's state would overwrite each other's.
+          const twice = yield* supervisor
+            .start(unitIn("/work/app.worktrees/a", { kind: "review", id: "r", commits: "HEAD" }))
+            .pipe(Effect.flip)
+          assert.instanceOf(twice, RunInProgress)
+          if (twice instanceof RunInProgress) {
+            assert.strictEqual(twice.runId, review.runId)
+          }
+        })
+      )
   )
 
   it.effect("a chief run starts while a writing run is active", () =>

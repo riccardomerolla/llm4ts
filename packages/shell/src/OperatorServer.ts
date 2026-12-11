@@ -24,6 +24,8 @@ import {
   approveTool,
   retroStartTool,
   startRunTool,
+  startUnitTool,
+  startUnitsTool,
   stopRunTool,
   waitHandlers,
   waitToolkit
@@ -56,7 +58,9 @@ const runToolkit = Toolkit.make(
   stopRunTool,
   retroStartTool,
   storyRetryTool,
-  storySkipTool
+  storySkipTool,
+  startUnitTool,
+  startUnitsTool
 )
 const approveToolkit = Toolkit.make(approveTool)
 
@@ -84,7 +88,9 @@ const actLayer = (
       stop_run: act.stop_run,
       retro_start: act.retro_start,
       story_retry: act.story_retry,
-      story_skip: act.story_skip
+      story_skip: act.story_skip,
+      start_unit: act.start_unit,
+      start_units: act.start_units
     })
     return McpServer.toolkit(runToolkit).pipe(Layer.provide(runToolkit.toLayer(handlers)))
   }

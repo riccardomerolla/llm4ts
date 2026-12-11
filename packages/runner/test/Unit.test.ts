@@ -88,11 +88,18 @@ describe("a unit refused before any agent starts", () => {
     })
   )
 
-  it.effect("exits 4 on a kind that is not available yet", () =>
+  it.effect("exits 4 on a reading unit whose agent's harness would not keep it read-only", () =>
     Effect.gen(function* () {
-      const refused = yield* refusedWith({ kind: "review", id: "r1", commits: "main..feature" })
+      const refused = yield* refusedWith({
+        kind: "review",
+        id: "r1",
+        commits: "main..feature",
+        coder: "cursor"
+      })
       assert.strictEqual(refused.code, 4)
-      assert.include(refused.stderr, "review units are not available yet")
+      assert.include(refused.stderr, "unit r1 writes nothing, so its agent must be read-only")
+      assert.include(refused.stderr, "'cursor'")
+      assert.strictEqual(refused.stdout, "")
     })
   )
 

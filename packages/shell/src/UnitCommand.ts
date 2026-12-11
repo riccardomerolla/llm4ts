@@ -1,7 +1,8 @@
 // @internal: the unit verb, for Cli
 // `llm4ts unit` (ADR 0066): run one unit on a brief through the built-in
-// `unit` flow, or forget one. Its exit code is the unit's: 0 accepted,
-// 2 question, 3 failed, and 4 when it never reached a verdict. So the verb
+// `unit` flow, or forget one. Its exit code is the unit's: 0 accepted, pass
+// or answered, 1 a review's fail, 2 question, 3 failed, and 4 when it never
+// reached a verdict. So the verb
 // reads its own arguments: a usage error from the command parser would exit
 // 2, which a harness reads as a question.
 import { rm, stat } from "node:fs/promises"

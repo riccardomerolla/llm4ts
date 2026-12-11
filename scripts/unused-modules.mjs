@@ -75,7 +75,7 @@ for (const file of modules) {
 }
 // scripts/sync-shell-flows.mjs copies flows/ and kits/ here at build time; a
 // stale copy must not count as an importer.
-const buildCopies = ["packages/shell/flows/", "packages/shell/kits/"]
+const buildCopies = ["packages/shell/flows/", "packages/shell/kits/", "packages/shell/skills/"]
 const everyFile = ["packages", "flows", "kits", "tools", "scripts", "examples"]
   .flatMap((dir) => walk(path.join(root, dir)))
   .filter((file) => !buildCopies.some((copy) => file.startsWith(copy)))

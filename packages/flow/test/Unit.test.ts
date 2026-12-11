@@ -13,6 +13,8 @@ import {
   unitResult,
   UnitState,
   type CodeBrief,
+  type ExploreBrief,
+  type ReviewBrief,
   type UnitQuestion
 } from "@llm4ts/flow/Unit"
 
@@ -174,6 +176,42 @@ describe("the unit state machine", () => {
     assert.strictEqual(asked === undefined ? -1 : unitExitCode(asked), 2)
     const failed = unitResult(state({ phase: { _tag: "Failed", reason: "no" } }), code)
     assert.strictEqual(failed === undefined ? -1 : unitExitCode(failed), 3)
+  })
+
+  it("settles a reading unit's one phase into its kind's own verdicts", () => {
+    const review: ReviewBrief = { kind: "review", id: "r1", commits: "main..feature" }
+    const reviewing = state({
+      kind: "review",
+      briefHash: briefHash(review),
+      phase: { _tag: "Review" }
+    })
+    const reviewed = { from: "a", to: "b", files: ["calc.mjs"] }
+    const exits = (settled: UnitState, brief: ReviewBrief | ExploreBrief) => {
+      const result = unitResult(settled, brief)
+      return result === undefined ? undefined : [result.verdict, unitExitCode(result)]
+    }
+    assert.isUndefined(unitResult(reviewing, review))
+    for (const [verdict, code] of [
+      ["pass", 0],
+      ["fail", 1]
+    ] as const) {
+      const settled = advance(reviewing, { _tag: "Reviewed", verdict, reviewed, rounds: 1 }, limits)
+      assert.deepStrictEqual(exits(settled, review), [verdict, code])
+      assert.strictEqual(settled.rounds, 1)
+    }
+    const unable = advance(
+      reviewing,
+      { _tag: "Unable", reason: "no such commit", rounds: 0 },
+      limits
+    )
+    assert.deepStrictEqual(exits(unable, review), ["failed", 3])
+
+    const explore: ExploreBrief = { kind: "explore", id: "e1", question: "Where?" }
+    const answer = { answer: "here", anchors: [{ path: "a.ts", line: 1, note: "it" }] }
+    const exploring = state({ kind: "explore", phase: { _tag: "Explore" } })
+    const explored = advance(exploring, { _tag: "Explored", answer, rounds: 2 }, limits)
+    assert.deepStrictEqual(exits(explored, explore), ["answered", 0])
+    assert.strictEqual(explored.rounds, 2)
   })
 })
 

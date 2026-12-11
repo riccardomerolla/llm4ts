@@ -12,7 +12,8 @@
   the review lenses and a judge; a `fix` brief the same without red tests.
   The unit runs in the checkout it is given, makes no worktree and no
   branch, and ends with a typed result at `.llm4ts/units/<id>/result.json`
-  and an exit code: 0 accepted, 2 question, 3 failed, 4 no verdict.
+  and an exit code: 0 accepted, pass or answered, 1 a review's fail,
+  2 question, 3 failed, 4 no verdict.
   Accepted, it makes one commit on the branch the checkout had, or none
   with `handBack: dirty`.
 - A unit that cannot go on asks: the result carries the question and its
@@ -24,8 +25,31 @@
   `llm4ts unit --drop <id>` forgets one.
 - Every agent a unit starts carries `LLM4TS_UNIT`, and `llm4ts unit`
   refuses to run under it: a unit cannot launch units.
-- `review` and `explore` briefs decode and are refused as not available
-  yet.
+- **`review` and `explore` units** (ADR 0066, second delivery). A
+  `review` brief names one commit or a `from..to` range, never the working
+  tree; the review lenses read it on the coder seat and the judge scores
+  it. It ends `pass` (exit 0), `fail` on a blocking finding (exit 1), or
+  `failed` when the commits do not resolve (exit 3). An `explore` brief
+  asks a question; the answer is typed, and each anchor must name a file
+  and lines that exist, or the coder is asked again. It ends `answered` or
+  `failed`. Both write nothing, take no writer lock, run on read-only
+  seats (a harness that cannot enforce read-only is refused), and run
+  beside a writing unit.
+- **Units over MCP.** With `llm4ts mcp --allow-run`: `start_unit` (a brief,
+  a repository id and an optional `path`, accepted only when
+  `git worktree list` names it), `start_units` (a list, started one by
+  one), `units_wait` (the first of several unit runs to settle) and
+  `unit_result`. Writing runs are counted per checkout: two writing units
+  in two worktrees of one repository both start. `list_runs` and `costs`
+  take `swarm`.
+- **`llm4ts setup <harness>`** for claude, codex, agy, pi, opencode and
+  gemini: writes the llm4ts MCP server entry where the harness reads it and
+  copies the `swarming-with-llm4ts` skill. It shows what it will write
+  (`--print` writes nothing), changes nothing when run again, and leaves an
+  entry or skill it did not write alone unless `--force`.
+- The `swarming-with-llm4ts` skill: split, brief, one worktree per writing
+  unit, start, wait, read verdicts, answer questions, next wave; over the
+  MCP tools or `llm4ts unit`.
 - `ImplementPlanOptions.commit: false` leaves a task's changes uncommitted.
 
 ### Changed

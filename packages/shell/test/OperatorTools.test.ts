@@ -143,6 +143,8 @@ interface SeedOptions {
   readonly flows?: ReadonlyArray<DiscoveredFlow>
   readonly environment?: Readonly<Record<string, string | undefined>>
   readonly config?: OperatorConfig
+  /** What `git worktree list` names for the repository; only `/repo` when absent. */
+  readonly worktrees?: ReadonlyArray<string>
 }
 
 const seeded = (extra: Readonly<Record<string, string>> = {}, options: SeedOptions = {}) =>
@@ -222,7 +224,11 @@ const seeded = (extra: Readonly<Record<string, string>> = {}, options: SeedOptio
       flows: () => Effect.succeed(options.flows ?? []),
       now: Effect.succeed(t0 + 60_000),
       environment: options.environment ?? {},
-      control: () => makeControlInbox({ files, root: "/state/llm4ts/control/repo-0a1b2c3d" })
+      control: () => makeControlInbox({ files, root: "/state/llm4ts/control/repo-0a1b2c3d" }),
+      worktrees: () => Effect.succeed(options.worktrees ?? ["/repo"]),
+      // One link: /link/wt-a is the worktree /repo.worktrees/a; nothing exists under /gone.
+      realPath: (path) =>
+        path === "/link/wt-a" ? "/repo.worktrees/a" : path.startsWith("/gone") ? undefined : path
     }
     return { deps, probed, memory }
   })

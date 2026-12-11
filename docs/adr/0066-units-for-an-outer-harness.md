@@ -100,7 +100,9 @@ The design:
    - A unit that reaches its wall-clock limit asks a fixed question: out of
      time at this phase, continue or not. The limit is per process, so a
      resumed unit starts a new clock. A timeout counts as one of the
-     unit's questions.
+     unit's questions. (Settled in the build: `review` and `explore` have
+     no `question` verdict, so out of time they end `failed`, and the same
+     brief run again starts them over.)
    - The brief's hash covers what the work is: kind, goal or findings,
      acceptance criteria, owned paths and gates. The gates include the
      test command and the pack the gates may come from (settled in the
@@ -140,7 +142,9 @@ The design:
 7. **One writing unit per checkout** follows from ADR 0058 unchanged: the
    flow process holds the lock. `review` and `explore` do not take it, so
    they run beside a writing unit. `explore` may read a tree that is
-   changing.
+   changing. (Settled in the build: they run with no roster, and their
+   seats are read-only; a harness whose read-only mapping is not enforced
+   is refused with `UnitSeatNotReadOnly` rather than trusted.)
 8. **Executors are the harness's to spread.** The roster (ADR 0019) is a
    service inside one process, so separate units do not see each other's
    leases. Each brief names its coder, and the skill tells the harness to
@@ -158,11 +162,21 @@ The design:
       registered repository names it. ADR 0041's rule stands otherwise: no
       other path comes from a client.
     - `units_wait`: several run ids, returns the first `UnitResult` to
-      exist or times out as `run_wait` does.
+      exist or times out as `run_wait` does. (Settled in the build: it
+      returns the first run to settle, which is also a run that ended with
+      no result, with its stderr's last lines, so a refused unit does not
+      hold the wait until the timeout. A result left by an earlier run
+      counts only when this run ended with that result's exit code.)
     - `unit_result`: one run id.
     - `start_units`: a list of `start_unit` inputs, started one by one. It
       adds no scheduling.
     - `list_runs` and `costs` accept `swarm` as a filter.
+    - (Settled in the build.) The supervisor's one-writer rule (ADR 0041)
+      counts writers per checkout, for every flow: writing units in two
+      worktrees of one repository both start, two in one checkout do not,
+      and `review` and `explore` units are not writers. Two runs of one
+      unit id in one checkout are refused, since they would share its
+      state.
 12. **Getting it into a harness.** `llm4ts setup <harness>` writes the MCP
     server entry and copies the `swarming-with-llm4ts` skill to where that
     harness reads skills. The layouts are one table with a row per harness.

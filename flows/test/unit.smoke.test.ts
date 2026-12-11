@@ -1,6 +1,8 @@
 import { describe, it, assert } from "@effect/vitest"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import * as Schema from "effect/Schema"
+import { UnitResult } from "@llm4ts/flow/Unit"
 import {
   commitAll,
   failureReport,
@@ -20,7 +22,9 @@ import {
  * real; the claude CLI is a stub. It writes red tests when asked for them,
  * then the code, and records the LLM4TS_UNIT it was started with. Its judge
  * keeps `meets` below the bar until the code carries the answer's marker, so
- * one brief can end in a question and, answered, in a commit.
+ * one brief can end in a question and, answered, in a commit. Its
+ * adversarial lens finds a blocking problem while `../strict-review` exists,
+ * and it answers a question about the code with an anchor in calc.mjs.
  */
 const responder = [
   "(prompt) => {",
@@ -34,6 +38,18 @@ const responder = [
   '      reasoning: strict && m[1] === "meets" ? "multiply(5, 0) is not covered" : "met"',
   "    }))",
   "    return JSON.stringify({ scores })",
+  "  }",
+  '  if (prompt.includes("Answer a question about the code")) {',
+  "    return JSON.stringify({",
+  '      answer: "add is the first export of calc.mjs.",',
+  '      anchors: [{ path: "calc.mjs", line: 1, note: "export const add" }]',
+  "    })",
+  "  }",
+  '  if (prompt.includes("find reasons this change does not work") && fs.existsSync("../strict-review")) {',
+  "    return JSON.stringify({",
+  '      issues: [{ severity: "Critical", title: "multiply(5, 0) is untested", description: "no test", file: "calc.mjs", line: 2 }],',
+  '      summary: "one problem"',
+  "    })",
   "  }",
   '  if (prompt.includes("Report problems as JSON")) {',
   '    return JSON.stringify({ issues: [], summary: "clean" })',
@@ -89,6 +105,21 @@ const unit = (fixture: Fixture, args: ReadonlyArray<string>, env: Record<string,
     join(fixture.root, "brief.json"),
     ...args
   ])
+
+/** A checkout whose last commit adds multiply, and a reading brief beside it. */
+const readable = (readingBrief: Readonly<Record<string, unknown>>): Fixture => {
+  const fixture = prepared()
+  write(
+    fixture.target,
+    "calc.mjs",
+    "export const add = (a, b) => a + b\nexport const multiply = (a, b) => a * b\n"
+  )
+  commitAll(fixture.target, "Add multiply to calc.mjs")
+  write(fixture.root, "brief.json", JSON.stringify({ coder: "claude", ...readingBrief }))
+  return fixture
+}
+
+const decodeResult = Schema.decodeUnknownSync(Schema.fromJsonString(UnitResult))
 
 const commits = (fixture: Fixture): ReadonlyArray<string> =>
   git(fixture.target, "log", "--format=%s").trim().split("\n")
@@ -174,6 +205,60 @@ describe("unit flow smoke", () => {
       assert.strictEqual(refused.status, 4, failureReport("unit", refused))
       assert.include(refused.stderr, "cannot launch units")
       assert.isFalse(existsSync(join(fixture.target, ".llm4ts/units")))
+    },
+    smokeTimeout
+  )
+
+  it(
+    "passes a review of a commit range with exit 0, and leaves the checkout as it was",
+    () => {
+      const fixture = readable({ kind: "review", id: "review-multiply", commits: "HEAD~1..HEAD" })
+      const head = git(fixture.target, "rev-parse", "HEAD").trim()
+
+      const result = unit(fixture, ["--json"])
+
+      assert.strictEqual(result.status, 0, failureReport("unit", result))
+      const printed = decodeResult(result.stdout)
+      assert.strictEqual(printed.verdict, "pass")
+      assert.deepStrictEqual(printed.verdict === "pass" && printed.reviewed.to, head)
+      assert.deepStrictEqual(printed.verdict === "pass" && printed.reviewed.files, ["calc.mjs"])
+      assert.strictEqual(git(fixture.target, "rev-parse", "HEAD").trim(), head)
+      assert.strictEqual(git(fixture.target, "status", "--porcelain").trim(), "")
+    },
+    smokeTimeout
+  )
+
+  it(
+    "fails a review with exit 1 on a lens's blocking finding",
+    () => {
+      const fixture = readable({ kind: "review", id: "review-multiply", commits: "HEAD" })
+      write(fixture.root, "strict-review", "")
+
+      const result = unit(fixture, [])
+
+      assert.strictEqual(result.status, 1, failureReport("unit", result))
+      assert.include(result.stdout, "(review): fail")
+      assert.include(result.stdout, "multiply(5, 0) is untested (calc.mjs:2)")
+      assert.strictEqual(git(fixture.target, "status", "--porcelain").trim(), "")
+    },
+    smokeTimeout
+  )
+
+  it(
+    "answers an explore unit with anchors that exist",
+    () => {
+      const fixture = readable({ kind: "explore", id: "where-add", question: "Where is add?" })
+
+      const result = unit(fixture, ["--json"])
+
+      assert.strictEqual(result.status, 0, failureReport("unit", result))
+      const printed = decodeResult(result.stdout)
+      assert.strictEqual(printed.verdict, "answered")
+      assert.deepStrictEqual(
+        printed.verdict === "answered" && printed.answer.anchors.map((anchor) => anchor.path),
+        ["calc.mjs"]
+      )
+      assert.strictEqual(git(fixture.target, "status", "--porcelain").trim(), "")
     },
     smokeTimeout
   )

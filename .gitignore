@@ -19,6 +19,7 @@ repos/
 .llm4ts/
 packages/shell/flows/
 packages/shell/kits/
+packages/shell/skills/
 # The watch --web page bundle and fonts, written by scripts/build-web.mjs.
 packages/shell/web/app.js
 packages/shell/web/fonts/

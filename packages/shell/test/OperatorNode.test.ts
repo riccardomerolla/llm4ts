@@ -13,7 +13,7 @@ import { makeMemoryPlainFileStore } from "@llm4ts/flow/Persistence"
 import type { InterruptSignal } from "@llm4ts/runner/FlowRunner"
 import { makeFakeFlowProcess } from "@llm4ts/shell/FlowProcess"
 import type { OperatorConfig } from "@llm4ts/shell/OperatorConfig"
-import { nodeListFiles, runMcp } from "@llm4ts/shell/OperatorNode"
+import { nodeListFiles, runMcp, worktreePaths } from "@llm4ts/shell/OperatorNode"
 
 const repo = { id: "app", path: "/work/app" }
 const registryPath = "/state/llm4ts/mcp/app/runs.jsonl"
@@ -82,7 +82,9 @@ const interruptedBy = (signal: InterruptSignal) =>
           now: Effect.succeed(0),
           environment: { HOME: "/home/op", XDG_STATE_HOME: "/state" },
           control: () =>
-            makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/app" })
+            makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/app" }),
+          worktrees: () => Effect.succeed([]),
+          realPath: () => undefined
         },
         flowProcess: fake.process,
         serve: (_config, deps) =>
@@ -158,7 +160,9 @@ describe("runMcp", () => {
               now: Effect.succeed(0),
               environment: { HOME: "/home/op", XDG_STATE_HOME: "/state" },
               control: () =>
-                makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/app" })
+                makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/app" }),
+              worktrees: () => Effect.succeed([]),
+              realPath: () => undefined
             },
             flowProcess: fake.process,
             serve: () => Effect.fail("port in use" as const)
@@ -185,5 +189,23 @@ describe("nodeListFiles", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("worktreePaths", () => {
+  it("reads the checkouts of `git worktree list --porcelain`, the main one first", () => {
+    const porcelain = [
+      "worktree /work/app",
+      "HEAD 1111111111111111111111111111111111111111",
+      "branch refs/heads/main",
+      "",
+      "worktree /work/app wt/feature a",
+      "HEAD 2222222222222222222222222222222222222222",
+      "detached",
+      "prunable gitdir file points to non-existent location",
+      ""
+    ]
+    assert.deepStrictEqual(worktreePaths(porcelain), ["/work/app", "/work/app wt/feature a"])
+    assert.deepStrictEqual(worktreePaths([]), [])
   })
 })

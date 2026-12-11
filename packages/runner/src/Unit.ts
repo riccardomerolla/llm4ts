@@ -1,13 +1,17 @@
 // The `unit` flow's runner side (ADR 0066): read the flags, refuse what must
 // be refused before any agent starts, open the pack, seat the agents with
-// LLM4TS_UNIT set, and run the writing loop of `@llm4ts/flow/UnitRun` under
-// the run's writer lock. The policy is in flow; this is the wiring.
+// LLM4TS_UNIT set, and run a loop of `@llm4ts/flow/UnitRun`: a writing unit
+// under the run's writer lock, a reading unit on read-only seats with none.
+// The policy is in flow; this is the wiring.
 import { resolve } from "node:path"
 import * as Effect from "effect/Effect"
 import { gatesIn } from "@llm4ts/flow/Gates"
 import type { Pack } from "@llm4ts/flow/Pack"
 import { ignoringRunState } from "@llm4ts/flow/RunState"
 import type { Environment } from "@llm4ts/flow/Settings"
+import type { CliConnectorConfig } from "@llm4ts/core/ConnectorConfig"
+import type { FlowContextShape } from "@llm4ts/flow/FlowContext"
+import type { FlowError } from "@llm4ts/flow/FlowError"
 import {
   costOfCells,
   decodeBrief,
@@ -22,19 +26,29 @@ import {
   unitResultPath,
   unitTitle,
   UnitGatesMissing,
-  UnitKindUnavailable,
+  UnitSeatNotReadOnly,
+  type ReadingBrief,
+  type UnitBrief,
+  type UnitRefusal,
   type UnitResult,
   type WritingBrief
 } from "@llm4ts/flow/Unit"
-import { runWritingUnit } from "@llm4ts/flow/UnitRun"
+import { runReadingUnit, runWritingUnit } from "@llm4ts/flow/UnitRun"
 import { resolveFlowRepo, ScriptUsage } from "./FlowArgs.ts"
-import { claude, seatsFromEnvironment, withSeatSettings } from "./Connectors.ts"
+import {
+  asReadOnly,
+  claude,
+  readOnlySeatProblem,
+  seatsFromEnvironment,
+  withSeatSettings
+} from "./Connectors.ts"
 import { gateRunOptions, testGateCommand } from "./EpicStoriesGates.ts"
 import { redPhaseOf } from "./EpicStoriesRedPhase.ts"
 import {
   makeFlowRunnerContext,
   nodeFlowRunnerDependencies,
   runWithBundle,
+  type FlowRunnerBundle,
   type FlowRunnerOptions
 } from "./FlowRunner.ts"
 import { nodePlainFileStore } from "./NodePlainFileStore.ts"
@@ -134,7 +148,7 @@ const readText = (path: string, what: string) =>
         : Effect.succeed(text)
   )
 
-const packFor = (brief: WritingBrief, options: UnitFlowOptions, workspace: string) =>
+const packFor = (brief: UnitBrief, options: UnitFlowOptions, workspace: string) =>
   brief.pack === undefined
     ? Effect.succeed<Pack | undefined>(undefined)
     : Effect.map(
@@ -145,6 +159,84 @@ const packFor = (brief: WritingBrief, options: UnitFlowOptions, workspace: strin
         }),
         (opened): Pack | undefined => opened.pack
       )
+
+/** Where a unit's run reports: under --json its stdout carries only the result. */
+const surfaceFor = (options: UnitFlowOptions, environment: Environment, json: boolean) =>
+  json
+    ? Effect.map(
+        makeTerminalSurface(environment, options.output?.stderr ?? process.stderr),
+        (surface) => ({ surface })
+      )
+    : options.output === undefined
+      ? Effect.succeed({})
+      : Effect.map(makeTerminalSurface(environment, options.output.stdout), (surface) => ({
+          surface
+        }))
+
+/** The unit's own run: its seats, its environment with LLM4TS_UNIT, and its writer lock or none. */
+interface UnitRun {
+  readonly brief: UnitBrief
+  readonly workDir: string
+  readonly workspace: string
+  readonly options: UnitFlowOptions
+  readonly json: boolean
+  readonly environment: Environment
+  readonly seats: { readonly coder: CliConnectorConfig; readonly reasoning: CliConnectorConfig }
+  /** A reading unit: no writer lock, no roster, every seat read-only. */
+  readonly readOnly: boolean
+}
+
+const runSeated = (
+  run: UnitRun,
+  body: (
+    context: FlowContextShape,
+    bundle: FlowRunnerBundle
+  ) => Effect.Effect<UnitResult, FlowError | UnitRefusal>
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const dependencies = nodeFlowRunnerDependencies()
+      const runOptions: FlowRunnerOptions = withSeatSettings(
+        {
+          workDir: run.workDir,
+          workspace: run.workspace,
+          userPrompt:
+            run.brief.kind === "code" || run.brief.kind === "fix"
+              ? unitTitle(run.brief)
+              : `${run.brief.kind} unit ${run.brief.id}`,
+          coder: run.seats.coder,
+          reasoning: run.seats.reasoning,
+          environment: run.environment,
+          // A reading unit writes nothing to the checkout: it runs beside a
+          // writing one (ADR 0066 decision 7), seated from its brief alone.
+          ...(run.readOnly ? { readOnly: true, roster: "none" as const } : {}),
+          ...(yield* surfaceFor(run.options, run.environment, run.json))
+        },
+        run.environment
+      )
+      const bundle = yield* makeFlowRunnerContext(runOptions, dependencies)
+      return yield* runWithBundle(
+        bundle,
+        runOptions,
+        (context) => body(context, bundle),
+        dependencies
+      )
+    })
+  )
+
+/** What a run spent so far, over every seat, once its usage events are counted. */
+const spentOf = (bundle: FlowRunnerBundle) =>
+  Effect.map(
+    Effect.andThen(bundle.tracker.awaitDrained(bundle.events), bundle.tracker.cells),
+    costOfCells
+  )
+
+/** The brief's coder, with LLM4TS_UNIT for every agent this run starts (decision 9). */
+const unitEnvironment = (brief: UnitBrief, options: UnitFlowOptions): Environment => ({
+  ...options.environment,
+  ...(brief.coder === undefined ? {} : { LLM4TS_CODER: brief.coder }),
+  LLM4TS_UNIT: brief.id
+})
 
 /** One writing unit, run to a verdict in `workDir`. */
 const runWriting = (
@@ -162,91 +254,98 @@ const runWriting = (
       return yield* UnitGatesMissing.make({ id: brief.id })
     }
     const test = brief.test ?? testGateCommand(gates)
-    const environment: Environment = {
-      ...options.environment,
-      ...(brief.coder === undefined ? {} : { LLM4TS_CODER: brief.coder }),
-      // Every agent this run starts carries it, and refuses to start a unit (decision 9).
-      LLM4TS_UNIT: brief.id
-    }
+    const environment = unitEnvironment(brief, options)
     const seats = yield* seatsFromEnvironment({ coder: claude, reasoner: claude }, environment)
     const files = ignoringRunState(nodePlainFileStore)
     const processes = nodeProcessExecutor
-    const dependencies = nodeFlowRunnerDependencies()
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const runOptions: FlowRunnerOptions = withSeatSettings(
-          {
-            workDir,
-            workspace,
-            userPrompt: unitTitle(brief),
-            coder: seats.coder,
-            reasoning: seats.reasoning,
-            environment,
-            // The result is what stdout carries under --json.
-            ...(json
-              ? {
-                  surface: yield* makeTerminalSurface(
-                    environment,
-                    options.output?.stderr ?? process.stderr
-                  )
-                }
-              : options.output === undefined
-                ? {}
-                : { surface: yield* makeTerminalSurface(environment, options.output.stdout) })
-          },
-          environment
-        )
-        const bundle = yield* makeFlowRunnerContext(runOptions, dependencies)
-        return yield* runWithBundle(
-          bundle,
-          runOptions,
-          (context) => {
-            const bench = {
-              appDir: ".",
-              files,
-              processes,
-              testGate:
-                test === undefined
-                  ? undefined
-                  : gatesIn(processes, context.events, [test], gateRunOptions(environment))
-            }
-            return runWritingUnit({
-              brief,
-              answer,
-              context,
-              files,
-              processes,
-              gates,
-              gateRun: gateRunOptions(environment),
-              redPhase: (system) =>
-                redPhaseOf({ evidence: undefined, strict: false, park: false }, bench)(
-                  {
-                    id: brief.id,
-                    title: unitTitle(brief),
-                    acceptance: brief.kind === "code" ? brief.acceptance : []
-                  },
-                  { context },
-                  workDir,
-                  system,
-                  context.events
-                ),
-              ...(pack === undefined
-                ? {}
-                : {
-                    dimensions: pack.judgeDimensions,
-                    lenses: pack.lenses,
-                    ...(pack.oracle === undefined ? {} : { oracle: pack.oracle })
-                  }),
-              runId: bundle.runId,
-              spent: Effect.map(
-                Effect.andThen(bundle.tracker.awaitDrained(bundle.events), bundle.tracker.cells),
-                costOfCells
-              )
-            })
-          },
-          dependencies
-        )
-      })
+    return yield* runSeated(
+      { brief, workDir, workspace, options, json, environment, seats, readOnly: false },
+      (context, bundle) => {
+        const bench = {
+          appDir: ".",
+          files,
+          processes,
+          testGate:
+            test === undefined
+              ? undefined
+              : gatesIn(processes, context.events, [test], gateRunOptions(environment))
+        }
+        return runWritingUnit({
+          brief,
+          answer,
+          context,
+          files,
+          processes,
+          gates,
+          gateRun: gateRunOptions(environment),
+          redPhase: (system) =>
+            redPhaseOf({ evidence: undefined, strict: false, park: false }, bench)(
+              {
+                id: brief.id,
+                title: unitTitle(brief),
+                acceptance: brief.kind === "code" ? brief.acceptance : []
+              },
+              { context },
+              workDir,
+              system,
+              context.events
+            ),
+          ...(pack === undefined
+            ? {}
+            : {
+                dimensions: pack.judgeDimensions,
+                lenses: pack.lenses,
+                ...(pack.oracle === undefined ? {} : { oracle: pack.oracle })
+              }),
+          runId: bundle.runId,
+          spent: spentOf(bundle)
+        })
+      }
+    )
+  })
+
+/** A seat a reading unit may use: read-only, on a harness that enforces it. */
+const readOnlySeat = (brief: ReadingBrief, seat: CliConnectorConfig) => {
+  const reading = asReadOnly(seat)
+  const problem = readOnlySeatProblem(reading)
+  return problem === undefined
+    ? Effect.succeed(reading)
+    : Effect.fail(UnitSeatNotReadOnly.make({ id: brief.id, problem }))
+}
+
+/**
+ * One reading unit, run to a verdict in `workDir`: the brief's coder reads
+ * (an explore's answer, a review's lenses) and the reasoner judges, both
+ * read-only, with no writer lock, so it runs beside a writing unit.
+ */
+const runReading = (
+  brief: ReadingBrief,
+  workDir: string,
+  workspace: string,
+  options: UnitFlowOptions,
+  json: boolean
+) =>
+  Effect.gen(function* () {
+    const pack = yield* packFor(brief, options, workspace)
+    const environment = unitEnvironment(brief, options)
+    const named = yield* seatsFromEnvironment({ coder: claude, reasoner: claude }, environment)
+    const seats = {
+      coder: yield* readOnlySeat(brief, named.coder),
+      reasoning: yield* readOnlySeat(brief, named.reasoning)
+    }
+    const files = ignoringRunState(nodePlainFileStore)
+    return yield* runSeated(
+      { brief, workDir, workspace, options, json, environment, seats, readOnly: true },
+      (context, bundle) =>
+        runReadingUnit({
+          brief,
+          context,
+          files,
+          processes: nodeProcessExecutor,
+          ...(pack === undefined ? {} : { dimensions: pack.judgeDimensions, lenses: pack.lenses }),
+          runId: bundle.runId,
+          spent: spentOf(bundle)
+        })
     )
   })
 
@@ -257,8 +356,9 @@ const print = (output: TerminalOutput, text: string) =>
 
 /**
  * The `unit` flow: one unit on the brief `--brief` names, to a verdict.
- * Answers the exit code: 0 accepted, 2 question, 3 failed, and 4 when the
- * unit was refused or stopped before any verdict, with no result written.
+ * Answers the exit code: 0 accepted, pass or answered, 1 a review's fail,
+ * 2 question, 3 failed, and 4 when the unit was refused or stopped before
+ * any verdict, with no result written.
  */
 export const runUnit = Effect.fn("@llm4ts/runner/Unit.runUnit")(function* (
   options: UnitFlowOptions
@@ -280,17 +380,9 @@ export const runUnit = Effect.fn("@llm4ts/runner/Unit.runUnit")(function* (
       flags.answer === undefined
         ? undefined
         : yield* readText(resolve(workspace, flags.answer), "answer")
-    if (!isWritingBrief(brief)) {
-      return yield* UnitKindUnavailable.make({ id: brief.id, kind: brief.kind })
-    }
-    const result: UnitResult = yield* runWriting(
-      brief,
-      answer,
-      workDir,
-      workspace,
-      options,
-      flags.json
-    )
+    const result: UnitResult = isWritingBrief(brief)
+      ? yield* runWriting(brief, answer, workDir, workspace, options, flags.json)
+      : yield* runReading(brief, workDir, workspace, options, flags.json)
     yield* print(
       output.stdout,
       flags.json

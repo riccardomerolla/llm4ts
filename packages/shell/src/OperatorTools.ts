@@ -7,7 +7,6 @@ import * as Tool from "effect/ai/Tool"
 import * as Toolkit from "effect/ai/Toolkit"
 import { Board, BoardStatus, BoardVersion } from "@llm4ts/flow/BoardSync"
 import { CostLedgerFileName } from "@llm4ts/flow/CostLedger"
-import { buildCostReport } from "@llm4ts/flow/CostReport"
 import { describeFlowError, type FlowError } from "@llm4ts/flow/FlowError"
 import { TraceLine } from "@llm4ts/flow/FlowRecorder"
 import {
@@ -37,7 +36,7 @@ import type { RosterReport } from "@llm4ts/runner/ExecutorRoster"
 import { ProfileReport, profileOf } from "./Profile.ts"
 import {
   TraceUnreadable,
-  costsOfRun,
+  costsOfRuns,
   eventsAfter,
   foldTrace,
   runDiagnosisOf,
@@ -86,6 +85,10 @@ export interface OperatorDeps extends RunLookupDeps {
   readonly environment: Readonly<Record<string, string | undefined>>
   /** A checkout's control inbox (ADR 0057). */
   readonly control: (repoPath: string) => ControlInboxShape
+  /** Real paths of the checkouts `git worktree list` names for a repository, its own first. */
+  readonly worktrees: (repoPath: string) => Effect.Effect<ReadonlyArray<string>, ReadFailed>
+  /** A path with every link resolved, or undefined when nothing is there. */
+  readonly realPath: (path: string) => string | undefined
 }
 
 /** The repository a tool call means; the id may be left out when the server serves one. */
@@ -181,10 +184,11 @@ export const list_epics = Tool.make("list_epics", {
 
 export const list_runs = Tool.make("list_runs", {
   description:
-    "Runs this server started plus runs found in traces, newest first (default 20). A run found only in a trace has flow '?'.",
+    "Runs this server started plus runs found in traces, newest first (default 20). A run found only in a trace has flow '?'. swarm keeps only the unit runs whose brief named that swarm.",
   parameters: Schema.Struct({
     repo: repoParam,
     epic: Schema.optional(Schema.String),
+    swarm: Schema.optional(Schema.String),
     limit: Schema.optional(Schema.Int)
   }),
   success: Schema.Array(OperatorRun),
@@ -274,8 +278,12 @@ export const transcript_tail = Tool.make("transcript_tail", {
 
 export const costs = Tool.make("costs", {
   description:
-    "What one run cost (trace total, the ledger's figure and whether they differ), or the repository's costs over every trace when runId is left out.",
-  parameters: Schema.Struct({ repo: repoParam, runId: Schema.optional(Schema.String) }),
+    "What one run cost (trace total, the ledger's figure and whether they differ), what the unit runs of one swarm cost together, or the repository's costs over every trace when neither runId nor swarm is given.",
+  parameters: Schema.Struct({
+    repo: repoParam,
+    runId: Schema.optional(Schema.String),
+    swarm: Schema.optional(Schema.String)
+  }),
   success: Schema.Union([CostsOut, CostsResult]),
   failure: Schema.Union([UnknownRepo, UnknownRun, TraceUnreadable, ReadFailed])
 })
@@ -438,7 +446,7 @@ export const readHandlers = (
         )
       }),
 
-    list_runs: ({ repo: repoId, epic, limit }) =>
+    list_runs: ({ repo: repoId, epic, swarm, limit }) =>
       Effect.gen(function* () {
         const repo = yield* resolveRepo(deps.config, repoId)
         const supervised = yield* deps.supervisor.list(repo.id)
@@ -453,6 +461,9 @@ export const readHandlers = (
           const epicRuns = yield* readEpicRunsStrict(deps.files, dir)
           const ids = new Set(epicRuns.map((run) => run.runId))
           runs = runs.filter((run) => run.knobs.epic === epic || ids.has(run.runId))
+        }
+        if (swarm !== undefined) {
+          runs = runs.filter((run) => run.unit?.swarm === swarm)
         }
         return runs
           .sort((a, b) => b.startedAt - a.startedAt)
@@ -564,18 +575,30 @@ export const readHandlers = (
         )
       }),
 
-    costs: ({ repo: repoId, runId }) =>
+    costs: ({ repo: repoId, runId, swarm }) =>
       Effect.gen(function* () {
-        if (runId !== undefined) {
-          const run = yield* resolveRun(deps, runId)
-          if (yield* tracePending(deps.files, run)) {
-            return CostsOut.make({ report: buildCostReport([]), total: 0, differs: false })
-          }
-          return yield* costsOfRun(
+        // One run, or every unit run of a swarm as one; a run whose trace is
+        // not written yet has spent nothing.
+        const ids =
+          runId !== undefined
+            ? [runId]
+            : swarm === undefined
+              ? undefined
+              : (yield* deps.supervisor.list((yield* resolveRepo(deps.config, repoId)).id))
+                  .filter((run) => run.unit?.swarm === swarm)
+                  .map((run) => run.runId)
+        if (ids !== undefined) {
+          const runs = yield* Effect.forEach(ids, (id) => resolveRun(deps, id))
+          const traced = yield* Effect.filter(runs, (run) =>
+            Effect.map(tracePending(deps.files, run), (pending) => !pending)
+          )
+          return yield* costsOfRuns(
             deps.files,
-            run.tracePath,
-            join(stateRoot(run.repo), CostLedgerFileName),
-            run.runId
+            traced.map((run) => ({
+              tracePath: run.tracePath,
+              ledgerPath: join(stateRoot(run.repo), CostLedgerFileName),
+              runId: run.runId
+            }))
           )
         }
         const repo = yield* resolveRepo(deps.config, repoId)
