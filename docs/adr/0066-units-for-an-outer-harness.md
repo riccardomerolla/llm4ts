@@ -183,6 +183,16 @@ The design:
     The skill teaches the loop: split, brief, one checkout per writing unit,
     start, wait, read verdicts, answer questions, next wave. A harness with
     only a shell follows the same skill over `llm4ts unit`.
+    (Settled in the build of the third delivery.) Each of the six harnesses
+    has a plugin format that carries a stdio server and a skill, so the
+    skill's folder is one plugin with a manifest per format, written from
+    the same table. Claude Code and Codex install it through the
+    repository's marketplace, agy and opencode from its GitHub subfolder,
+    and Gemini CLI and pi from a checkout, since they install a git
+    repository only from its root. A harness with the plugin installed gets
+    nothing from `llm4ts setup`, since in Claude Code and Codex a second
+    copy would be a second skill. The plugin's server takes no `--repo` and
+    reads `~/.config/llm4ts/mcp.json`.
 
 ## Consequences
 

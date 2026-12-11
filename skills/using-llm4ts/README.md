@@ -18,7 +18,10 @@ implementation tasks to llm4ts. Install it into your harness:
   (personal) or `<project>/.opencode/skills/using-llm4ts` (project) — no
   manifest needed. OpenCode also scans `.claude/skills/`, so the Claude Code
   symlink above is picked up too.
-- **Codex**: copy/symlink to `~/.agents/skills/using-llm4ts` (personal) or
-  `<project>/.agents/skills/using-llm4ts` (project) — no manifest needed.
-  Codex has no package/marketplace install mechanism; directory placement is
-  the whole story.
+- **Codex**: copy/symlink to `~/.agents/skills/using-llm4ts` or
+  `$CODEX_HOME/skills/using-llm4ts` (personal, and `CODEX_HOME` is `~/.codex`
+  unless set; Codex 0.160.1 reads both), or
+  `<project>/.agents/skills/using-llm4ts` (project). No manifest is needed.
+  Codex can add this repository's marketplace, but it reads a plugin's
+  skills only from `skills/<name>/SKILL.md` inside the plugin, so it finds no
+  skill in this one.
