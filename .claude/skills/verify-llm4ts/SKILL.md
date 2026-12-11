@@ -90,11 +90,12 @@ Each run has its own sandbox, so runs can go side by side. Never point `$V cli` 
 
 ## Not covered
 
-`verify.sh` has no PTY. `term.sh` drives the CLI on a real terminal through tmux, and [features/config.md](features/config.md) uses it for `config edit` and the menu's "Configure settings". The menu's flow runs, `llm4ts refine`, `llm4ts watch` as a live TUI, and `run --ui tree` have no recipe yet and are not driven here. `llm4ts mcp`, `gemini-bridge`, `ask` and `doctor`'s connector probes depend on the machine's real CLIs and credentials. Report these as unverified when a change touches them.
+`verify.sh` has no PTY. `term.sh` drives the CLI on a real terminal through tmux, and [features/config.md](features/config.md) uses it for `config edit` and the menu's "Configure settings". The menu's flow runs, `llm4ts refine`, `llm4ts watch` as a live TUI, and `run --ui tree` have no recipe yet and are not driven here. `$V mcp` drives `llm4ts mcp --stdio` with a scripted client ([features/unit.md](features/unit.md)); its other tools, `gemini-bridge`, `ask` and `doctor`'s connector probes depend on the machine's real CLIs and credentials. Report these as unverified when a change touches them.
 
 ## Helpers
 
-- `verify.sh` is the harness. Commands: `build`, `doctor`, `new`, `path`, `stub`, `cli`, `snapshot`, `cleanup`, `help`.
+- `verify.sh` is the harness. Commands: `build`, `doctor`, `new`, `path`, `stub`, `cli`, `mcp`, `snapshot`, `cleanup`, `help`.
+- `mcp-client.mjs` is the scripted MCP client `verify.sh mcp` runs: tool calls from a JSON file, and `waitAll` to wait out every unit it started.
 - `term.sh` is the terminal driver for interactive commands. Commands: `start`, `keys`, `shot`, `stop`. It needs tmux.
 - `stubs/implement.cjs` is the responder for the `implement` flow.
 - `stubs/unit.cjs` is the responder for `llm4ts unit`: red tests, the code, and a judge that asks on a `(strict review)` brief until answered ([features/unit.md](features/unit.md)).

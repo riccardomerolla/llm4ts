@@ -2,7 +2,8 @@
 // red tests when asked for them, then calc.mjs, and records the LLM4TS_UNIT it
 // was started with outside the repository. Its judge keeps `meets` below the
 // bar for a brief whose goal says "strict review" until the code carries the
-// answer's marker.
+// answer's marker. Its adversarial lens blocks a reviewed diff that adds a
+// line with `// unsafe`, and it answers an explore unit with README.md:1.
 module.exports = (prompt, { fs, path }) => {
   fs.appendFileSync(
     path.join(process.env.HOME ?? "/tmp", "unit-env.log"),
@@ -17,6 +18,29 @@ module.exports = (prompt, { fs, path }) => {
       reasoning: strict && m[1] === "meets" ? "multiply(5, 0) is not covered" : "met"
     }))
     return JSON.stringify({ scores })
+  }
+  if (prompt.includes("Answer a question about the code")) {
+    return JSON.stringify({
+      answer: "The sandbox README is the project's only document; its first line names it.",
+      anchors: [{ path: "README.md", line: 1, note: "the title line" }]
+    })
+  }
+  if (
+    prompt.includes("find reasons this change does not work") &&
+    /^\+.*\/\/ unsafe/mu.test(prompt)
+  ) {
+    return JSON.stringify({
+      issues: [
+        {
+          severity: "Critical",
+          title: "a line is marked unsafe",
+          description: "the change adds code its author marked // unsafe",
+          file: "calc.mjs",
+          line: 3
+        }
+      ],
+      summary: "one blocking problem"
+    })
   }
   if (prompt.includes("Report problems as JSON")) {
     return JSON.stringify({ issues: [], summary: "clean" })
