@@ -559,6 +559,12 @@ export const encodeUnitResult = (result: UnitResult): Effect.Effect<string, Sche
 
 const firstLine = (text: string): string => text.split("\n")[0] ?? ""
 
+/** ` (calc.mjs:3)` after a finding that names its place, else nothing. */
+const findingPlace = (finding: UnitFinding): string =>
+  finding.file === undefined
+    ? ""
+    : ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})`
+
 /** The lines a verdict adds under the head, for a person at a terminal. */
 const verdictLines = (result: UnitResult, head: string): ReadonlyArray<string> => {
   switch (result.verdict) {
@@ -583,7 +589,7 @@ const verdictLines = (result: UnitResult, head: string): ReadonlyArray<string> =
         ...result.findings
           .filter((finding) => result.verdict === "pass" || finding.severity === "Critical")
           .slice(0, 10)
-          .map((finding) => `  [${finding.severity}] ${finding.title}`)
+          .map((finding) => `  [${finding.severity}] ${finding.title}${findingPlace(finding)}`)
       ]
     case "answered":
       return [

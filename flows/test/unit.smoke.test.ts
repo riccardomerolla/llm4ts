@@ -238,7 +238,7 @@ describe("unit flow smoke", () => {
 
       assert.strictEqual(result.status, 1, failureReport("unit", result))
       assert.include(result.stdout, "(review): fail")
-      assert.include(result.stdout, "multiply(5, 0) is untested")
+      assert.include(result.stdout, "multiply(5, 0) is untested (calc.mjs:2)")
       assert.strictEqual(git(fixture.target, "status", "--porcelain").trim(), "")
     },
     smokeTimeout
