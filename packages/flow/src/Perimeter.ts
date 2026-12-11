@@ -1,5 +1,5 @@
-// The story perimeter check (ADR 0013): a story branch may only change what
-// the story owns. Enforced after the fact on the branch's changed files —
+// The perimeter check (ADR 0013): a story branch, or a unit (ADR 0066), may
+// only change what it owns. Enforced after the fact on the changed files —
 // the prompt states the rule, this is what makes it true.
 import * as Effect from "effect/Effect"
 import { PerimeterViolation } from "./FlowError.ts"
@@ -14,6 +14,14 @@ import {
   type StoryPlan
 } from "./StoryPlan.ts"
 
+/** What a change may touch: an epic's story, or a unit's brief (ADR 0066). */
+export interface PerimeterBounds {
+  /** Whose change it is, for the violation's message. */
+  readonly id: string
+  readonly owned: ReadonlyArray<string>
+  readonly sharedReadOnly: ReadonlyArray<string>
+}
+
 export interface PerimeterCheck {
   /** Changed paths under a `sharedReadOnly` prefix — the worse class, reported first. */
   readonly sharedReadOnly: ReadonlyArray<string>
@@ -23,15 +31,15 @@ export interface PerimeterCheck {
 
 export const checkPerimeter = (
   changedPaths: ReadonlyArray<string>,
-  story: Story
+  bounds: PerimeterBounds
 ): PerimeterCheck => {
   const sharedReadOnly: Array<string> = []
   const outside: Array<string> = []
   for (const path of changedPaths) {
-    if (story.owned.some((prefix) => pathWithin(path, prefix))) {
+    if (bounds.owned.some((prefix) => pathWithin(path, prefix))) {
       continue
     }
-    if (story.sharedReadOnly.some((prefix) => pathWithin(path, prefix))) {
+    if (bounds.sharedReadOnly.some((prefix) => pathWithin(path, prefix))) {
       sharedReadOnly.push(path)
     } else {
       outside.push(path)
@@ -45,12 +53,12 @@ export const isWithinPerimeter = (check: PerimeterCheck): boolean =>
 
 export const enforcePerimeter = Effect.fn("@llm4ts/flow/Perimeter.enforce")(function* (
   changedPaths: ReadonlyArray<string>,
-  story: Story
+  bounds: PerimeterBounds
 ): Effect.fn.Return<void, PerimeterViolation> {
-  const check = checkPerimeter(changedPaths, story)
+  const check = checkPerimeter(changedPaths, bounds)
   if (!isWithinPerimeter(check)) {
     return yield* PerimeterViolation.make({
-      story: story.id,
+      story: bounds.id,
       outside: check.outside,
       sharedReadOnly: check.sharedReadOnly
     })
@@ -60,15 +68,21 @@ export const enforcePerimeter = Effect.fn("@llm4ts/flow/Perimeter.enforce")(func
 /**
  * The perimeter as a gate result: a violation is one Critical issue whose
  * text names every stray path, so the task review loop hands it back to the
- * coder to revert before anything is committed.
+ * coder to revert before anything is committed. `restoreFrom` says where a
+ * changed file's last good copy is: the epic branch for a story, the
+ * checkout's HEAD for a unit.
  */
-export const perimeterGate = (changedPaths: ReadonlyArray<string>, story: Story): ReviewResult => {
-  const check = checkPerimeter(changedPaths, story)
+export const perimeterGate = (
+  changedPaths: ReadonlyArray<string>,
+  bounds: PerimeterBounds,
+  restoreFrom = "the epic branch"
+): ReviewResult => {
+  const check = checkPerimeter(changedPaths, bounds)
   if (isWithinPerimeter(check)) {
     return ReviewResult.make({ issues: [], summary: "perimeter: clean" })
   }
   const violation = PerimeterViolation.make({
-    story: story.id,
+    story: bounds.id,
     outside: check.outside,
     sharedReadOnly: check.sharedReadOnly
   })
@@ -79,7 +93,7 @@ export const perimeterGate = (changedPaths: ReadonlyArray<string>, story: Story)
         title: "perimeter",
         description: [
           violation.message,
-          "Revert these paths (restore a changed file from the epic branch, delete a file you",
+          `Revert these paths (restore a changed file from ${restoreFrom}, delete a file you`,
           "created there) and keep the work inside your owned paths."
         ].join("\n")
       })

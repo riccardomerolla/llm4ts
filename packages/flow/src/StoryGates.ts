@@ -1,6 +1,7 @@
 // @internal: the gates of one story's worktree, for Stories
 /**
- * What a change in a story's worktree must pass (ADR 0027, 0034, 0042): the
+ * What a change in a story's worktree must pass (ADR 0027, 0034, 0042), read
+ * from the story's branch and worktree and composed by `changeGates`: the
  * target's own gates, the story's perimeter, the oracle guard over its
  * tests, the paths a side task owns, and the red tests frozen by the red
  * phase. Built once per story, with the baseline it is charged against.
@@ -11,7 +12,7 @@ import type { PlainFileStoreShape } from "./Persistence.ts"
 import type { StoryWorkspace } from "./StoryWorkspace.ts"
 import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
-import { storyGateLogDir } from "./Gates.ts"
+import { changeGates, storyGateLogDir } from "./Gates.ts"
 import { type FlowError } from "./FlowError.ts"
 import { type GitToolShape } from "./GitTool.ts"
 import { perimeterGate, taskOwnsGate } from "./Perimeter.ts"
@@ -26,7 +27,6 @@ import {
   RedTests,
   redTestsPath,
   frozenTestsGate,
-  combined,
   type StoriesOptions
 } from "./StoriesModel.ts"
 
@@ -102,24 +102,25 @@ export const makeStoryGates = Effect.fnUntraced(function* (deps: StoryGatesDeps)
     logDir: string,
     task?: { readonly owns: ReadonlyArray<string>; readonly from: string }
   ): Effect.Effect<ReviewResult, FlowError> =>
-    Effect.gen(function* () {
-      const target = yield* options.gates(workDir, laneOf(story), { files, dir: logDir })
-      const changed = yield* perimeterNow(story, where)
-      const owned =
-        task === undefined || task.owns.length === 0
-          ? ReviewResult.make({ issues: [] })
-          : taskOwnsGate(
-              [
-                ...new Set([
-                  ...(yield* where.changedFilesVsBase(task.from)),
-                  ...(yield* where.uncommittedFiles)
-                ])
-              ],
-              task.owns
-            )
-      const red = yield* Ref.get(redTests)
-      const frozen =
-        red === undefined
+    changeGates({
+      target: options.gates(workDir, laneOf(story), { files, dir: logDir }),
+      perimeter: Effect.map(perimeterNow(story, where), (changed) =>
+        perimeterGate([...changed.sharedReadOnly, ...changed.outside], story)
+      ),
+      ...(task === undefined || task.owns.length === 0
+        ? {}
+        : {
+            owns: Effect.gen(function* () {
+              const changed = new Set([
+                ...(yield* where.changedFilesVsBase(task.from)),
+                ...(yield* where.uncommittedFiles)
+              ])
+              return taskOwnsGate([...changed], task.owns)
+            })
+          }),
+      frozen: Effect.gen(function* () {
+        const red = yield* Ref.get(redTests)
+        return red === undefined
           ? ReviewResult.make({ issues: [] })
           : frozenTestsGate(
               [
@@ -129,16 +130,8 @@ export const makeStoryGates = Effect.fnUntraced(function* (deps: StoryGatesDeps)
               // A test released for a rewrite (ADR 0064) may change until it is frozen again.
               stillFrozen(red)
             )
-      return combined(
-        combined(
-          combined(
-            combined(target, perimeterGate([...changed.sharedReadOnly, ...changed.outside], story)),
-            yield* oracleGate(target, where)
-          ),
-          owned
-        ),
-        frozen
-      )
+      }),
+      oracle: (target) => oracleGate(target, where)
     })
   const gates = gatesAt(state.worktree, git, storyGateLogDir(options.stateDir, story.id))
   const triage: GateTriageOptions = {

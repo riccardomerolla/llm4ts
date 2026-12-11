@@ -6,9 +6,11 @@ import { ToolError } from "@llm4ts/core/Errors"
 import { ProcessResult, makeProcessExecutor } from "@llm4ts/core/ProcessExecutor"
 import { makeCollectingFlowEvents } from "@llm4ts/flow/FlowEvents"
 import {
+  changeGates,
   compactGateArtifacts,
   compactGateLog,
   gateLogName,
+  gateRunsIn,
   gatesIn,
   storyGateLogDir
 } from "@llm4ts/flow/Gates"
@@ -260,6 +262,52 @@ describe("gatesIn", () => {
         "/state/stories/a/gates/0-pnpm-typecheck.log",
         "/state/stories/a/gates/1-pnpm-lint.log"
       ])
+    })
+  )
+
+  it.effect("gateRunsIn answers each command that ran with its own result", () =>
+    Effect.gen(function* () {
+      const events = yield* makeCollectingFlowEvents
+      const runs = yield* gateRunsIn(exits({ "pnpm lint": 1 }), events, [
+        ["pnpm", "typecheck"],
+        ["pnpm", "lint"],
+        ["pnpm", "test"]
+      ])("/wt/a")
+      assert.deepStrictEqual(
+        runs.map((run) => `${run.command.join(" ")} ${run.result.isClean ? "green" : "red"}`),
+        ["pnpm typecheck green", "pnpm lint red"]
+      )
+    })
+  )
+
+  it.effect("changeGates reads target, perimeter, oracle, owns and frozen in that order", () =>
+    Effect.gen(function* () {
+      const red = (title: string) =>
+        Effect.succeed(
+          ReviewResult.make({
+            issues: [ReviewIssue.make({ severity: "Critical", title })],
+            summary: title
+          })
+        )
+      const result = yield* changeGates({
+        target: red("target"),
+        perimeter: red("perimeter"),
+        owns: red("owns"),
+        frozen: red("frozen"),
+        oracle: (target) => red(`oracle after ${target.summary}`)
+      })
+      assert.deepStrictEqual(
+        result.issues.map((issue) => issue.title),
+        ["target", "perimeter", "oracle after target", "owns", "frozen"]
+      )
+      const clean = yield* changeGates({
+        target: Effect.succeed(ReviewResult.make({ issues: [], summary: "gates: clean" })),
+        perimeter: Effect.succeed(ReviewResult.make({ issues: [] })),
+        frozen: Effect.succeed(ReviewResult.make({ issues: [] })),
+        oracle: () => Effect.succeed(ReviewResult.make({ issues: [] }))
+      })
+      assert.isTrue(clean.isClean)
+      assert.strictEqual(clean.summary, "gates: clean")
     })
   )
 
