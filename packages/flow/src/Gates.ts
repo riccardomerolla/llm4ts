@@ -10,7 +10,7 @@ import type { FlowError } from "./FlowError.ts"
 import type { FlowEventsShape } from "./FlowEvents.ts"
 import { baselinesPath, normalizeGateOutput } from "./GateTriage.ts"
 import type { PlainFileStoreShape } from "./Persistence.ts"
-import { lintCommand, mergeReviewResults, type ReviewResult } from "./Review.ts"
+import { lintCommand, mergeReviewResults, ReviewResult } from "./Review.ts"
 
 export interface GateLogDir {
   readonly files: PlainFileStoreShape
@@ -31,7 +31,47 @@ export const gateLogName = (index: number, command: ReadonlyArray<string>): stri
     .replace(/^-|-$/gu, "")
     .toLowerCase()}.log`
 
-/** Runs the gates in a directory, stopping at the first red one (later output would be noise). */
+/** One gate command and what it said. */
+export interface GateRun {
+  readonly command: ReadonlyArray<string>
+  readonly result: ReviewResult
+}
+
+/**
+ * Runs the gates in a directory, stopping at the first red one (later output
+ * would be noise), and answers each command's own result.
+ */
+export const gateRunsIn =
+  (
+    process: ProcessExecutorShape,
+    events: FlowEventsShape,
+    commands: ReadonlyArray<ReadonlyArray<string>>,
+    options: GateRunOptions = {}
+  ) =>
+  (
+    workDir: string,
+    laneEvents?: FlowEventsShape,
+    log?: GateLogDir
+  ): Effect.Effect<ReadonlyArray<GateRun>, FlowError> =>
+    Effect.gen(function* () {
+      const sink = log ?? options.logDir
+      const runs: Array<GateRun> = []
+      for (const [index, command] of commands.entries()) {
+        const result = yield* lintCommand(process, laneEvents ?? events, command, workDir, {
+          ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+          ...(sink === undefined
+            ? {}
+            : { log: { files: sink.files, path: join(sink.dir, gateLogName(index, command)) } })
+        })
+        runs.push({ command, result })
+        if (!result.isClean) {
+          break
+        }
+      }
+      return runs
+    })
+
+/** Runs the gates in a directory, stopping at the first red one, as one result. */
 export const gatesIn =
   (
     process: ProcessExecutorShape,
@@ -44,23 +84,49 @@ export const gatesIn =
     laneEvents?: FlowEventsShape,
     log?: GateLogDir
   ): Effect.Effect<ReviewResult, FlowError> =>
-    Effect.gen(function* () {
-      const sink = log ?? options.logDir
-      const results: Array<ReviewResult> = []
-      for (const [index, command] of commands.entries()) {
-        const result = yield* lintCommand(process, laneEvents ?? events, command, workDir, {
-          ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-          ...(sink === undefined
-            ? {}
-            : { log: { files: sink.files, path: join(sink.dir, gateLogName(index, command)) } })
-        })
-        results.push(result)
-        if (!result.isClean) {
-          break
-        }
-      }
-      return mergeReviewResults(results)
-    })
+    Effect.map(gateRunsIn(process, events, commands, options)(workDir, laneEvents, log), (runs) =>
+      mergeReviewResults(runs.map((run) => run.result))
+    )
+
+/**
+ * What one change must pass (ADR 0027, 0034, 0042, 0066): the target's own
+ * gates, the change's perimeter, the oracle guard over its tests, the paths a
+ * task run aside said it owns, and the red tests a red phase froze. Each
+ * check is an effect, so the caller says how it reads the change: an epic's
+ * story from its branch, a unit from its uncommitted files.
+ */
+export interface ChangeGates {
+  readonly target: Effect.Effect<ReviewResult, FlowError>
+  readonly perimeter: Effect.Effect<ReviewResult, FlowError>
+  /** Absent: the change declared no owned paths of its own. */
+  readonly owns?: Effect.Effect<ReviewResult, FlowError>
+  readonly frozen: Effect.Effect<ReviewResult, FlowError>
+  /** Reads the target's result for its passed-test count. */
+  readonly oracle: (target: ReviewResult) => Effect.Effect<ReviewResult, FlowError>
+}
+
+const combined = (first: ReviewResult, second: ReviewResult): ReviewResult =>
+  first.isClean && second.isClean
+    ? first
+    : ReviewResult.make({
+        issues: [...first.issues, ...second.issues],
+        summary: [first.summary, second.summary].filter((part) => part.length > 0).join("; ")
+      })
+
+/**
+ * Runs a change's gates and merges what they found: the target first, then
+ * the perimeter, the oracle guard, the owned paths and the frozen tests, the
+ * order a coder reads them in.
+ */
+export const changeGates = (gates: ChangeGates): Effect.Effect<ReviewResult, FlowError> =>
+  Effect.gen(function* () {
+    const target = yield* gates.target
+    const perimeter = yield* gates.perimeter
+    const owns = gates.owns === undefined ? ReviewResult.make({ issues: [] }) : yield* gates.owns
+    const frozen = yield* gates.frozen
+    const oracle = yield* gates.oracle(target)
+    return combined(combined(combined(combined(target, perimeter), oracle), owns), frozen)
+  })
 
 /** A landed epic keeps why a gate was red, not the target's whole test output. */
 export const compactGateLog = (text: string, roots: ReadonlyArray<string>): string =>

@@ -92,7 +92,7 @@ ignored with a warning.
   the environment only. `config set` and `--set` refuse it, and
   `config show` prints `(secret, set)` in place of its value.
 - A per-run setting, such as `LLM4TS_WAVE`, goes on the command with `--set`.
-- `LLM4TS_FLOW`, `LLM4TS_RUN_ID` and `LLM4TS_TRACE_PATH` are set by llm4ts.
+- `LLM4TS_FLOW`, `LLM4TS_RUN_ID`, `LLM4TS_TRACE_PATH` and `LLM4TS_UNIT` are set by llm4ts.
 
 ### Trusting the project file
 
@@ -332,6 +332,7 @@ executes.
 | `LLM4TS_FLOW`           | text                      | set by the launcher                             | set by llm4ts | The running flow's name, for its spans.                                                                                                                                                                         |
 | `LLM4TS_RUN_ID`         | text                      | the runner makes one                            | set by llm4ts | The run's id, set by the MCP operator so it can find the run it started.                                                                                                                                        |
 | `LLM4TS_TRACE_PATH`     | a path                    | `.llm4ts/trace-<start>.jsonl` in the repository | set by llm4ts | Where the run writes its trace, set by the MCP operator.                                                                                                                                                        |
+| `LLM4TS_UNIT`           | text                      | set by a unit                                   | set by llm4ts | The id of the unit (ADR 0066) an agent was started by. A unit sets it for every agent it starts, and `llm4ts unit` refuses to run while it is set.                                                              |
 
 <!-- settings:end -->
 

@@ -75,6 +75,7 @@ import { ModDir, refineSession } from "./Refine.ts"
 import { packageVersion } from "./Package.ts"
 import { ShellUsageError } from "./ShellErrors.ts"
 import { runToolRun, toolCommand } from "./ToolCommand.ts"
+import { runUnitVerb, type UnitLaunch } from "./UnitCommand.ts"
 
 export { ShellUsageError }
 
@@ -1344,6 +1345,78 @@ const chatCommand = Command.make(
   )
 )
 
+/** Starts the built-in `unit` flow in `repo`, as `llm4ts run unit` would, and answers its exit code. */
+const launchUnit: UnitLaunch<FileSystem> = (repo, flowArgs) =>
+  Effect.gen(function* () {
+    const flowPath = yield* resolveFlow("unit", shellTierPaths())
+    const plan = yield* prepareLaunch({
+      repo,
+      flow: flowNameOf(flowPath),
+      base: process.env,
+      flags: [],
+      ...launchDeps
+    })
+    yield* Effect.forEach(plan.notices, (notice) => Console.error(notice), { discard: true })
+    return yield* launchFlow({ flowPath, taskArgs: flowArgs, environment: plan.environment })
+  })
+
+/** `llm4ts unit …` with its own exit codes (ADR 0066); see `runShellCommand`. */
+const unitVerb = (argv: ReadonlyArray<string>): Effect.Effect<void, never, FileSystem> =>
+  runUnitVerb(argv, launchUnit, {
+    error: (line) => Console.error(line),
+    log: (line) => Console.log(line),
+    exit: (code) =>
+      Effect.sync(() => {
+        process.exitCode = code
+      }),
+    environment: process.env,
+    cwd: process.cwd()
+  })
+
+// Declared for `--help` and the command list; `runShellCommand` runs the verb
+// on its raw arguments, so a malformed call exits 4, never the question's 2.
+const unitCommand = Command.make(
+  "unit",
+  {
+    brief: Flag.String("brief").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "The unit's brief: a JSON file with kind, id, goal or findings, owned paths, gates"
+      )
+    ),
+    answer: Flag.String("answer").pipe(
+      Flag.optional,
+      Flag.withDescription("A file answering the question the unit asked; run with the same brief")
+    ),
+    json: Flag.Boolean("json").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Print the result as JSON on stdout (progress goes to stderr)")
+    ),
+    repo: Flag.String("repo").pipe(
+      Flag.optional,
+      Flag.withDescription("The checkout to run in (defaults to the current directory)")
+    ),
+    drop: Flag.String("drop").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Forget the unit with this id: removes .llm4ts/units/<id>/ and nothing else"
+      )
+    )
+  },
+  (config) =>
+    unitVerb([
+      ...(config.brief._tag === "Some" ? ["--brief", config.brief.value] : []),
+      ...(config.answer._tag === "Some" ? ["--answer", config.answer.value] : []),
+      ...(config.json ? ["--json"] : []),
+      ...(config.repo._tag === "Some" ? ["--repo", config.repo.value] : []),
+      ...(config.drop._tag === "Some" ? ["--drop", config.drop.value] : [])
+    ])
+).pipe(
+  Command.withDescription(
+    "Run one unit for an outer harness on a typed brief (ADR 0066): exit 0 accepted, 2 question, 3 failed, 4 no verdict"
+  )
+)
+
 const doctorCommand = Command.make(
   "doctor",
   {
@@ -1404,21 +1477,29 @@ export const shellCommand = Command.make("llm4ts", {}, () =>
     chatCommand,
     toolCommand,
     configCommand,
+    unitCommand,
     doctorCommand
   ])
 )
 
+const asksForHelp = (argv: ReadonlyArray<string>): boolean =>
+  argv.includes("--help") || argv.includes("-h")
+
 export const runShellCommand = (
   argv: ReadonlyArray<string>
 ): Effect.Effect<void, unknown, Command.Environment> =>
-  // `tool run <name> --flag value …` carries the tool's own options, which the
-  // declared parser would reject; it is routed on the raw arguments (ADR 0048).
-  argv[0] === "tool" && argv[1] === "run" && argv[2] !== undefined && !argv[2].startsWith("-")
-    ? runToolRun(argv[2], argv.slice(3))
-    : // `llm4ts tool <name> …` is `run` left out, the form the brief quotes.
-      argv[0] === "tool" &&
-        argv[1] !== undefined &&
-        !argv[1].startsWith("-") &&
-        !["list", "describe", "run"].includes(argv[1])
-      ? runToolRun(argv[1], argv.slice(2))
-      : Command.runWith(shellCommand, { version: packageVersion })(argv)
+  // `unit` keeps its own exit codes (ADR 0066): parsed here, not by the
+  // command parser, whose usage errors exit 2, the code of a question.
+  argv[0] === "unit" && !asksForHelp(argv)
+    ? unitVerb(argv.slice(1))
+    : // `tool run <name> --flag value …` carries the tool's own options, which the
+      // declared parser would reject; it is routed on the raw arguments (ADR 0048).
+      argv[0] === "tool" && argv[1] === "run" && argv[2] !== undefined && !argv[2].startsWith("-")
+      ? runToolRun(argv[2], argv.slice(3))
+      : // `llm4ts tool <name> …` is `run` left out, the form the brief quotes.
+        argv[0] === "tool" &&
+          argv[1] !== undefined &&
+          !argv[1].startsWith("-") &&
+          !["list", "describe", "run"].includes(argv[1])
+        ? runToolRun(argv[1], argv.slice(2))
+        : Command.runWith(shellCommand, { version: packageVersion })(argv)

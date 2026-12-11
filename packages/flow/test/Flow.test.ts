@@ -266,6 +266,44 @@ describe("Flow", () => {
     })
   )
 
+  it.effect("commit: false finishes each task and leaves its changes uncommitted (ADR 0066)", () =>
+    Effect.gen(function* () {
+      const events = yield* makeFlowEventHub()
+      const asked = yield* Ref.make<ReadonlyArray<string>>([])
+      const gitLog = yield* Ref.make<GitLog>({ branches: [], commits: [] })
+      const memory = yield* makeMemoryPlainFileStore()
+      const store = makePlanStore(memory.store)
+      const completed = yield* implementPlanFlow(
+        {
+          reasoning: cleanReviewer,
+          coder: coderService(asked),
+          git: makeFakeGit(gitLog),
+          hosting: failingHosting,
+          events,
+          reviewers: [cleanReviewer],
+          coderCapabilities: ConnectorCapabilities.make({}),
+          userPrompt: "implement the plan",
+          workDir: "/repo",
+          workspace: "/repo"
+        },
+        {
+          store,
+          planPath: ".llm4ts/plan.md",
+          plan: Effect.succeed(
+            Plan.make({
+              epicId: "unit-1",
+              tasks: [Task.make({ title: "only task", description: "do it" })]
+            })
+          ),
+          checkoutBranch: false,
+          commit: false
+        }
+      )
+      assert.isTrue(completed.tasks.every((task) => task.completed))
+      assert.deepStrictEqual(yield* Ref.get(gitLog), { branches: [], commits: [] })
+    })
+  )
+
   it.effect("tells the coder when an earlier run of its task was cut off (ADR 0056)", () =>
     Effect.gen(function* () {
       const events = yield* makeFlowEventHub()

@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Units for an outer harness** (ADR 0066, first delivery). A coding
+  harness that plans its own work (Claude Code, agy, pi) can hand llm4ts
+  one small verified change:
+  `llm4ts unit --brief brief.json [--answer answer.txt] [--json] [--repo <path>]`.
+  A `code` brief gets red tests frozen by hash, coding passes, the gates,
+  the review lenses and a judge; a `fix` brief the same without red tests.
+  The unit runs in the checkout it is given, makes no worktree and no
+  branch, and ends with a typed result at `.llm4ts/units/<id>/result.json`
+  and an exit code: 0 accepted, 2 question, 3 failed, 4 no verdict.
+  Accepted, it makes one commit on the branch the checkout had, or none
+  with `handBack: dirty`.
+- A unit that cannot go on asks: the result carries the question and its
+  evidence, and the same brief run with `--answer` resumes where it
+  stopped, with its rounds granted again. A unit asks at most three
+  questions by default, then fails. `limits.minutes` bounds one process
+  and ends as a question. The same id with another brief is refused; with
+  the same brief and a final result, the result is returned.
+  `llm4ts unit --drop <id>` forgets one.
+- Every agent a unit starts carries `LLM4TS_UNIT`, and `llm4ts unit`
+  refuses to run under it: a unit cannot launch units.
+- `review` and `explore` briefs decode and are refused as not available
+  yet.
+- `ImplementPlanOptions.commit: false` leaves a task's changes uncommitted.
+
+### Changed
+
+- `EpicUnitContext` is `EpicRound`. The red phase reads a
+  `RedPhaseSubject` and a `TestBench`; the perimeter reads
+  `PerimeterBounds`; `Gates.changeGates` composes a change's gates. The
+  epic flows behave as before.
+
 ## 4.25.0
 
 ### Added

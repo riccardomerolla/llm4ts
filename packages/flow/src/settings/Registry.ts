@@ -877,5 +877,12 @@ export const settings = {
     value: Value.path,
     fallback: fallback.off(".llm4ts/trace-<start>.jsonl in the repository"),
     doc: "Where the run writes its trace, set by the MCP operator."
+  }),
+  LLM4TS_UNIT: setting({
+    group: "launch",
+    scope: "internal",
+    value: Value.text,
+    fallback: fallback.off("set by a unit"),
+    doc: "The id of the unit (ADR 0066) an agent was started by. A unit sets it for every agent it starts, and `llm4ts unit` refuses to run while it is set."
   })
 } as const

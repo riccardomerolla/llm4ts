@@ -18,7 +18,7 @@ import {
   parseDraftFlags,
   renderDebt
 } from "../lib/epic-draft.ts"
-import { rubricStoryJudge, type EpicUnitContext } from "../lib/epic-stories.ts"
+import { rubricStoryJudge, type EpicRound } from "../lib/epic-stories.ts"
 import { scripted } from "./support.ts"
 
 describe("epic-draft plan", () => {
@@ -111,9 +111,9 @@ const red = ReviewResult.make({
 
 const unitWith = (
   files: PlainFileStoreShape,
-  testGate: EpicUnitContext["testGate"]
+  testGate: EpicRound["testGate"]
 ): Effect.Effect<{
-  readonly unit: EpicUnitContext
+  readonly unit: EpicRound
   readonly infos: Effect.Effect<ReadonlyArray<string>>
 }> =>
   Effect.gen(function* () {

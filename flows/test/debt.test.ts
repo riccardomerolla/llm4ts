@@ -13,7 +13,7 @@ import {
   parseStoriesFlags,
   testsDebtAfterUnit
 } from "../lib/debt.ts"
-import { deferringTestsJudge, rubricStoryJudge, type EpicUnitContext } from "../lib/epic-stories.ts"
+import { deferringTestsJudge, rubricStoryJudge, type EpicRound } from "../lib/epic-stories.ts"
 
 const plan = StoryPlan.make({
   epicId: "e",
@@ -71,7 +71,7 @@ const verdictFile = (testsScore: number, reasoning: string): string =>
 const unitWith = (files: PlainFileStoreShape) =>
   Effect.gen(function* () {
     const events = yield* makeCollectingFlowEvents
-    const unit: EpicUnitContext = {
+    const unit: EpicRound = {
       plan,
       stateDir: "/e",
       epicStateDir: "/e",

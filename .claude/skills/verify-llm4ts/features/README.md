@@ -44,6 +44,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Run reports](./run-reports.md) covers `costs` and `profile` over a finished run.
 - [Chat](./chat.md) covers `llm4ts chat` against a stand-in `gws` space: listen, answer, start a run, observe, stop.
 - [Control inbox](./inbox.md) covers `inbox retry`, `inbox skip` and the `inbox` listing against a live `epic-stories` run over a stub agent.
+- [Units](./unit.md) covers `llm4ts unit`: accepted with one commit, a dirty hand-back, a question and its answer, the refusals and `--drop`.
 - [Config files](./config.md) covers `config show`, `set`, `unset`, `init` and the guided `config edit`, `run --set`, the launch warnings and the required-setting preflight.
 
 Not mapped yet: the modernize, port, soap, roundtable and taskforce flows, the epic flows beyond the steered run in the inbox recipe, `graph`, `roster`, and the interactive surfaces named under "Not covered" in the skill.

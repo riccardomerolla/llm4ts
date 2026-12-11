@@ -436,10 +436,10 @@ export const deferringTestsJudge =
       { deferTests: true }
     )
 
-/** What a policy sees of one unit the executor runs: the epic's plan or one refine round. */
-export interface EpicUnitContext {
+/** What a policy sees of one round the executor runs: the epic's own plan or one refine round. */
+export interface EpicRound {
   readonly plan: StoryPlan
-  /** The unit's state folder (the epic's, or `rounds/<n>`). */
+  /** The round's state folder (the epic's, or `rounds/<n>`). */
   readonly stateDir: string
   /** The epic's own state folder, where `plan.md` lives. */
   readonly epicStateDir: string
@@ -452,7 +452,7 @@ export interface EpicUnitContext {
   readonly testGate:
     | ((workDir: string, events?: FlowEventsShape) => Effect.Effect<ReviewResult, FlowError>)
     | undefined
-  /** What runs a command for this unit; absent, Node's own executor. */
+  /** What runs a command for this round; absent, Node's own executor. */
   readonly processes?: ProcessExecutorShape
 }
 
@@ -526,10 +526,10 @@ export interface EpicStoriesOptions {
   ) => Effect.Effect<StoryPlan, FlowLlmError | PersistenceError>
   /** Rules on top of the plan's own, checked on every run (a hand-edited plan too). */
   readonly checkPlan?: (plan: StoryPlan) => Effect.Effect<StoryPlan, StoryPlanInvalid>
-  /** Executor options for each unit, over the defaults. */
-  readonly stories?: (unit: EpicUnitContext) => StoriesPolicy
-  /** After the executor finishes a unit: the flow's own verdict on it. */
-  readonly afterUnit?: (unit: EpicUnitContext, report: EpicReport) => Effect.Effect<void, FlowError>
+  /** Executor options for each round, over the defaults. */
+  readonly stories?: (round: EpicRound) => StoriesPolicy
+  /** After the executor finishes a round: the flow's own verdict on it. */
+  readonly afterUnit?: (round: EpicRound, report: EpicReport) => Effect.Effect<void, FlowError>
   /** Before `--land`: refuse when the flow's own bar is not met. */
   readonly beforeLand?: (
     epicStateDir: string,
@@ -1113,7 +1113,7 @@ const unitRunner = Effect.fnUntraced(function* (
   const unitContext = (work: {
     readonly plan: StoryPlan
     readonly stateDir: string
-  }): EpicUnitContext => ({
+  }): EpicRound => ({
     plan: work.plan,
     stateDir: work.stateDir,
     epicStateDir: stateDir,

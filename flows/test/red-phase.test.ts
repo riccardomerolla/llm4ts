@@ -9,7 +9,7 @@ import { makeMemoryPlainFileStore } from "@llm4ts/flow/Persistence"
 import { ReviewIssue, ReviewResult } from "@llm4ts/flow/Review"
 import type { StorySeats } from "@llm4ts/flow/Stories"
 import { Story, StoryPlan } from "@llm4ts/flow/StoryPlan"
-import { generateStoryPlan, testOnlyStories, type EpicUnitContext } from "../lib/epic-stories.ts"
+import { generateStoryPlan, testOnlyStories, type EpicRound } from "../lib/epic-stories.ts"
 import { evidenceAt, needsRedPhase, redTestsLens, storiesTestFirst } from "../lib/red-phase.ts"
 import { makeFakeProcessExecutor } from "@llm4ts/core/ProcessExecutor"
 import { idleContext, idleGit, replying, scripted } from "./support.ts"
@@ -60,7 +60,7 @@ const setup = (options: {
       yield* memory.store.writeAtomic("/wt/conto/src/conto/conto.test.ts", options.tests)
     }
     const gate = options.gate
-    const unit: EpicUnitContext = {
+    const unit: EpicRound = {
       plan,
       stateDir: "/repo/.llm4ts/epics/e",
       epicStateDir: "/repo/.llm4ts/epics/e",
@@ -253,7 +253,7 @@ describe("per-criterion evidence runs through the unit's process executor", () =
       const fake = yield* makeFakeProcessExecutor()
       const memory = yield* makeMemoryPlainFileStore()
       const events = yield* makeCollectingFlowEvents
-      const unit: EpicUnitContext = {
+      const unit: EpicRound = {
         plan,
         stateDir: "/repo/.llm4ts/epics/e",
         epicStateDir: "/repo/.llm4ts/epics/e",

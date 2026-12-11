@@ -921,14 +921,6 @@ export interface Completion {
   readonly interruption?: Interruption
 }
 
-export const combined = (first: ReviewResult, second: ReviewResult): ReviewResult =>
-  first.isClean && second.isClean
-    ? first
-    : ReviewResult.make({
-        issues: [...first.issues, ...second.issues],
-        summary: [first.summary, second.summary].filter((part) => part.length > 0).join("; ")
-      })
-
 /**
  * Where a finished story's deferred findings are kept (ADR 0031): one
  * Markdown list per story under the executor's state directory, absent when

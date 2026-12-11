@@ -45,6 +45,7 @@
     "./ToolMain": "./dist/ToolMain.js",
     "./Tools": "./dist/Tools.js",
     "./Transcripts": "./dist/Transcripts.js",
+    "./Unit": "./dist/Unit.js",
     "./package.json": "./package.json"
   },
   "scripts": {

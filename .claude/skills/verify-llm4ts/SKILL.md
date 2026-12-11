@@ -97,5 +97,6 @@ Each run has its own sandbox, so runs can go side by side. Never point `$V cli` 
 - `verify.sh` is the harness. Commands: `build`, `doctor`, `new`, `path`, `stub`, `cli`, `snapshot`, `cleanup`, `help`.
 - `term.sh` is the terminal driver for interactive commands. Commands: `start`, `keys`, `shot`, `stop`. It needs tmux.
 - `stubs/implement.cjs` is the responder for the `implement` flow.
+- `stubs/unit.cjs` is the responder for `llm4ts unit`: red tests, the code, and a judge that asks on a `(strict review)` brief until answered ([features/unit.md](features/unit.md)).
 - `stubs/epic.cjs` is the responder for `epic-stories`: three stories, one of them slow on demand; `stubs/epic-gate.sh` is a gate that is red for one story while a flag file exists ([features/inbox.md](features/inbox.md)).
 - `stubs/chief.cjs` answers the Chief behind `llm4ts chat` and the runs it starts; `stubs/gws.cjs` is a stand-in `gws` for a Chat space ([features/chat.md](features/chat.md)).

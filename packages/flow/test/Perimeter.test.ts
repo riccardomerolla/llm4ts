@@ -149,6 +149,15 @@ describe("Perimeter against the plan", () => {
     assert.strictEqual(red.issues[0]?.severity, "Critical")
     assert.include(red.issues[0]?.description ?? "", "src/kit/theme.css (shared read-only")
     assert.include(red.issues[0]?.description ?? "", "src/App.tsx (not in the story's owned paths)")
+    assert.include(red.issues[0]?.description ?? "", "restore a changed file from the epic branch")
+  })
+
+  it("reads plain bounds, so a unit's brief is held to its owned paths too (ADR 0066)", () => {
+    const bounds = { id: "multiply", owned: ["calc.mjs", "calc.test.mjs"], sharedReadOnly: [] }
+    assert.isTrue(perimeterGate(["calc.mjs"], bounds, "HEAD").isClean)
+    const red = perimeterGate(["calc.mjs", "README.md"], bounds, "HEAD")
+    assert.include(red.issues[0]?.description ?? "", "README.md (not in the story's owned paths)")
+    assert.include(red.issues[0]?.description ?? "", "restore a changed file from HEAD")
   })
 })
 

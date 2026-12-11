@@ -34,7 +34,8 @@
     "local": "node --experimental-strip-types local.ts",
     "roundtable": "node --experimental-strip-types roundtable.ts",
     "sdd": "node --experimental-strip-types sdd.ts",
-    "taskforce": "node --experimental-strip-types taskforce.ts"
+    "taskforce": "node --experimental-strip-types taskforce.ts",
+    "unit": "node --experimental-strip-types unit.ts"
   },
   "dependencies": {
     "@llm4ts/core": "workspace:*",

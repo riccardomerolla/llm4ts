@@ -123,6 +123,11 @@ export interface ImplementPlanOptions {
   readonly parallel?: ParallelPlanTasks
   readonly reviewers?: ReadonlyArray<Reviewer>
   readonly commitMessage?: (plan: Plan, task: Task) => string
+  /**
+   * `false` leaves each task's changes uncommitted once its gates pass, for a
+   * caller that commits once itself (a unit, ADR 0066). Default `true`.
+   */
+  readonly commit?: boolean
   readonly checkoutBranch?: boolean
   readonly maxRounds?: number
   /** When a task's review settles before `maxRounds` (ADR 0031); default "clean". */
@@ -512,7 +517,9 @@ export const implementPlanFlow = Effect.fn("@llm4ts/flow/Flow.implementPlan")(fu
             })
           }
         }
-        yield* ctx.git.commitAll((options.commitMessage ?? defaultCommitMessage)(plan, task))
+        if (options.commit !== false) {
+          yield* ctx.git.commitAll((options.commitMessage ?? defaultCommitMessage)(plan, task))
+        }
       })
     }
 
