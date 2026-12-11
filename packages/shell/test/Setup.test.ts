@@ -68,7 +68,125 @@ const where: Readonly<Record<string, readonly [string, string]>> = {
   gemini: [`${home}/.gemini/settings.json`, `${home}/.gemini/skills/swarming-with-llm4ts/SKILL.md`]
 }
 
+/** Each harness's record of an installed swarming-with-llm4ts plugin, as its own CLI writes it. */
+const pluginInstalled: Readonly<Record<string, readonly [string, string]>> = {
+  claude: [
+    `${home}/.claude/plugins/installed_plugins.json`,
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        "swarming-with-llm4ts@llm4ts-skills": [{ scope: "user", version: "1.0.0" }]
+      }
+    })
+  ],
+  codex: [
+    `${home}/.codex/config.toml`,
+    '[marketplaces.llm4ts-skills]\nsource_type = "git"\n\n[plugins."swarming-with-llm4ts@llm4ts-skills"]\nenabled = true\n'
+  ],
+  agy: [
+    `${home}/.gemini/config/plugins/swarming-with-llm4ts/plugin.json`,
+    '{"name":"swarming-with-llm4ts"}'
+  ],
+  pi: [
+    `${home}/.pi/agent/settings.json`,
+    JSON.stringify({ packages: ["../../src/llm4ts/skills/swarming-with-llm4ts"] })
+  ],
+  opencode: [
+    `${home}/.config/opencode/opencode.json`,
+    JSON.stringify({
+      plugins: ["github:riccardomerolla/llm4ts#main::path:skills/swarming-with-llm4ts"]
+    })
+  ],
+  gemini: [
+    `${home}/.gemini/extensions/swarming-with-llm4ts/.gemini-extension-install.json`,
+    '{"source":"/src/llm4ts/skills/swarming-with-llm4ts","type":"local"}'
+  ]
+}
+
 describe("llm4ts setup", () => {
+  it.effect("leaves the server and the skill to an installed plugin, in every harness", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual([...harnessIds].sort(), Object.keys(pluginInstalled).sort())
+      for (const id of harnessIds) {
+        const [record, text] = pluginInstalled[id] ?? ["", ""]
+        const { written, printed, run } = yield* setup({ [record]: text })
+        assert.strictEqual(yield* run(request(id)), 0, id)
+        assert.deepStrictEqual(written, [], id)
+        const out = printed.join("\n")
+        assert.include(out, "plugin  server", id)
+        assert.include(out, "plugin  skill", id)
+        assert.include(out, `the swarming-with-llm4ts plugin supplies it (${record})`, id)
+        assert.notInclude(out, "the server entry:", id)
+      }
+    })
+  )
+
+  it.effect("writes as usual when the record shows no such plugin in use", () =>
+    Effect.gen(function* () {
+      const elsewhere: ReadonlyArray<readonly [string, string, string]> = [
+        [
+          "claude",
+          `${home}/.claude/plugins/installed_plugins.json`,
+          JSON.stringify({
+            version: 2,
+            plugins: {
+              "swarming-with-llm4ts@llm4ts-skills": [{ scope: "project", projectPath: "/work" }]
+            }
+          })
+        ],
+        [
+          "codex",
+          `${home}/.codex/config.toml`,
+          '[plugins."swarming-with-llm4ts@llm4ts-skills"]\nenabled = false\n'
+        ],
+        ["pi", `${home}/.pi/agent/settings.json`, JSON.stringify({ packages: ["npm:other"] })],
+        [
+          "opencode",
+          `${home}/.config/opencode/opencode.json`,
+          JSON.stringify({ plugins: ["other-plugin"] })
+        ]
+      ]
+      for (const [id, record, text] of elsewhere) {
+        const { written, printed, run } = yield* setup({ [record]: text })
+        assert.strictEqual(yield* run(request(id)), 0, id)
+        assert.include(printed.join("\n"), "add  server", id)
+        assert.lengthOf(written, 3, id)
+      }
+    })
+  )
+
+  it.effect("names what it wrote before as a second one once the plugin is installed", () =>
+    Effect.gen(function* () {
+      const { run, memory, written, printed } = yield* setup()
+      assert.strictEqual(yield* run(request("codex")), 0)
+      const config = (yield* memory.files)[`${home}/.codex/config.toml`] ?? ""
+      yield* memory.store.writeAtomic(
+        `${home}/.codex/config.toml`,
+        `${config}\n[plugins."swarming-with-llm4ts@llm4ts-skills"]\nenabled = true\n`
+      )
+      written.length = 0
+      printed.length = 0
+      assert.strictEqual(yield* run(request("codex")), 1)
+      assert.deepStrictEqual(written, [])
+      const out = printed.join("\n")
+      assert.include(out, "manual  server")
+      assert.include(out, "manual  skill")
+      assert.include(out, "remove this one, so that the plugin's is the only one")
+    })
+  )
+
+  it.effect("says where the plugin's server finds its repositories, which --repo cannot set", () =>
+    Effect.gen(function* () {
+      const [record, text] = pluginInstalled.gemini ?? ["", ""]
+      const { run, printed, written } = yield* setup({ [record]: text })
+      assert.strictEqual(yield* run(request("gemini", { repos: ["/srv/app"] })), 0)
+      assert.deepStrictEqual(written, [])
+      const out = printed.join("\n")
+      assert.include(out, "the plugin's server does not take --repo")
+      assert.include(out, `${home}/.config/llm4ts/mcp.json, which does not exist: write it`)
+    })
+  )
+
   it.effect("prints, for every harness in the table, what it would write, and writes nothing", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual([...harnessIds].sort(), Object.keys(where).sort())
