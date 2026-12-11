@@ -41,7 +41,7 @@ import {
   storyPlanInstructions,
   unitStateDirs,
   type EpicStoriesOptions,
-  type EpicUnitContext,
+  type EpicRound,
   type PlanInputs
 } from "./epic-stories.ts"
 import { evidenceAt, redPhaseOf } from "./red-phase.ts"
@@ -193,7 +193,7 @@ export const mvpPreflight = (
  * The story's red phase under epic-mvp: per-test evidence, an outcome no
  * test names fails the story, one green before implementation is parked.
  */
-export const mvpRedPhase = (source: EvidenceSource, unit: EpicUnitContext) =>
+export const mvpRedPhase = (source: EvidenceSource, unit: EpicRound) =>
   redPhaseOf({ evidence: source, strict: true, park: true }, unit)
 
 /** One green task per story: the tests are the plan. */
@@ -312,7 +312,7 @@ export const parkedBeforeEvidence = (
  */
 export const mvpAfterUnit =
   (source: EvidenceSource) =>
-  (unit: EpicUnitContext, report: EpicReport): Effect.Effect<void, FlowError> =>
+  (unit: EpicRound, report: EpicReport): Effect.Effect<void, FlowError> =>
     Effect.gen(function* () {
       const { files, events, plan } = unit
       const cut =
@@ -458,7 +458,7 @@ export const epicMvpOptions = (
     ...(source === undefined
       ? {}
       : {
-          stories: (unit: EpicUnitContext) => ({
+          stories: (unit: EpicRound) => ({
             redPhase: mvpRedPhase(source, unit),
             planTasks: greenTaskPlan,
             // Green tests are the review; `--review` adds one lens back.

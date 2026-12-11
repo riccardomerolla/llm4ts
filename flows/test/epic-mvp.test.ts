@@ -40,7 +40,7 @@ import {
   parseMvpFlags,
   verdictPath
 } from "../lib/epic-mvp.ts"
-import type { EpicUnitContext } from "../lib/epic-stories.ts"
+import type { EpicRound } from "../lib/epic-stories.ts"
 import { loadRosterDocument } from "@llm4ts/runner/ExecutorRoster"
 const unusedFlow: Effect.Effect<never, FlowError> = Effect.fail(
   FlowAborted.make({ message: "unused in test" })
@@ -150,7 +150,7 @@ const makeUnit = (report: Effect.Effect<string>, stateDir = "/repo/.llm4ts/epics
     const memory = yield* makeMemoryPlainFileStore()
     const collected = yield* makeCollectingFlowEvents
     const runs = yield* Ref.make(0)
-    const unit: EpicUnitContext = {
+    const unit: EpicRound = {
       plan,
       stateDir,
       epicStateDir: "/repo/.llm4ts/epics/e",

@@ -19,7 +19,7 @@ import {
   rubricStoryJudge,
   unitStateDirs,
   type EpicStoriesOptions,
-  type EpicUnitContext
+  type EpicRound
 } from "./EpicStories.ts"
 import { storiesTestFirst } from "./EpicStoriesRedPhase.ts"
 
@@ -44,7 +44,7 @@ export const paidPath = (stateDir: string): string => join(stateDir, "debt.paid.
  * out: `--defer-findings` already plans them as their own round.
  */
 export const testsDebtAfterUnit = (
-  unit: EpicUnitContext,
+  unit: EpicRound,
   report: EpicReport
 ): Effect.Effect<void, FlowError> =>
   Effect.gen(function* () {
@@ -144,7 +144,7 @@ export const hardenFeedback = (
 
 /** After a hardening round that settled (nothing failed or waiting), its debt is paid. */
 export const hardenAfterUnit = (
-  unit: EpicUnitContext,
+  unit: EpicRound,
   report: EpicReport
 ): Effect.Effect<void, FlowError> =>
   Effect.gen(function* () {

@@ -16,7 +16,7 @@ import {
   storyPlanJsonSchema,
   withoutTestGate,
   type EpicStoriesOptions,
-  type EpicUnitContext,
+  type EpicRound,
   type PlanInputs
 } from "./epic-stories.ts"
 
@@ -110,7 +110,7 @@ export const renderDebt = (
  */
 export const draftAfterUnit =
   (withTests: boolean) =>
-  (unit: EpicUnitContext, report: EpicReport): Effect.Effect<void, FlowError> =>
+  (unit: EpicRound, report: EpicReport): Effect.Effect<void, FlowError> =>
     Effect.gen(function* () {
       // A story whose debt a hardening round already paid owes nothing again.
       const paid = new Set(

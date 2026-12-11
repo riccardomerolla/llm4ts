@@ -14,10 +14,11 @@ import {
   type PersistenceError
 } from "@llm4ts/flow/FlowError"
 import { CriterionChecked, Info, Parked, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
+import type { FlowContextShape } from "@llm4ts/flow/FlowContext"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
-import { lintCommand, reviewWith } from "@llm4ts/flow/Review"
+import { lintCommand, reviewWith, type ReviewResult } from "@llm4ts/flow/Review"
 import { Reviewer } from "@llm4ts/flow/Reviewer"
-import type { RedPhase, StorySeats } from "@llm4ts/flow/Stories"
+import type { RedPhase } from "@llm4ts/flow/Stories"
 import { testsExcuseOf, type Story } from "@llm4ts/flow/StoryPlan"
 import {
   commandFor,
@@ -28,8 +29,33 @@ import {
   type CriterionStatus,
   type EvidenceSource
 } from "@llm4ts/flow/TestEvidence"
+import type { ProcessExecutorShape } from "@llm4ts/core/ProcessExecutor"
 import { nodeProcessExecutor } from "./index.ts"
-import type { EpicUnitContext, StoriesPolicy } from "./EpicStories.ts"
+import type { StoriesPolicy } from "./EpicStories.ts"
+
+// ---- What a red phase reads ---------------------------------------------------
+
+/**
+ * The work a red phase writes tests for: an epic's story, or a unit's brief
+ * (ADR 0066). Its id tags the tests, one tag per acceptance criterion.
+ */
+export interface RedPhaseSubject {
+  readonly id: string
+  readonly title: string
+  readonly acceptance: ReadonlyArray<string>
+}
+
+/** Where a red phase proves its tests: the files, the app folder, the test gate and what runs a command. */
+export interface TestBench {
+  readonly appDir: string
+  readonly files: PlainFileStoreShape
+  /** The test gate alone, in a directory; absent when the gates name none. */
+  readonly testGate:
+    | ((workDir: string, events?: FlowEventsShape) => Effect.Effect<ReviewResult, FlowError>)
+    | undefined
+  /** What runs a command; absent, Node's own executor. */
+  readonly processes?: ProcessExecutorShape
+}
 
 // ---- Evidence ---------------------------------------------------------------
 
@@ -40,7 +66,7 @@ import type { EpicUnitContext, StoriesPolicy } from "./EpicStories.ts"
  */
 export const evidenceAt = (
   source: EvidenceSource,
-  unit: EpicUnitContext,
+  bench: TestBench,
   workDir: string,
   tags: ReadonlyArray<string>,
   written: (tag: string) => boolean,
@@ -49,24 +75,24 @@ export const evidenceAt = (
   uncommitted?: Effect.Effect<ReadonlyArray<string>, FlowError>
 ): Effect.Effect<ReadonlyMap<string, CriterionStatus>, FlowError> =>
   Effect.gen(function* () {
-    const appRoot = join(workDir, unit.appDir)
+    const appRoot = join(workDir, bench.appDir)
     const statuses = new Map<string, CriterionStatus>()
     if (source._tag === "Report") {
-      if (unit.testGate === undefined) {
+      if (bench.testGate === undefined) {
         return yield* FlowAborted.make({
           message: `LLM4TS_TEST_REPORT is set but the gates name no test command to write it`
         })
       }
       const report = join(appRoot, source.path)
-      yield* unit.files.remove(report)
+      yield* bench.files.remove(report)
       // Red is the point of a red phase: the gate's verdict is read from the report.
-      yield* unit.testGate(workDir, events)
-      const cases = parseJUnit((yield* unit.files.read(report)) ?? "")
+      yield* bench.testGate(workDir, events)
+      const cases = parseJUnit((yield* bench.files.read(report)) ?? "")
       // A report git can see would be committed by a story and dirty the
       // epic checkout: it must be ignored, and it never outlives the read.
-      const relative = join(unit.appDir, source.path)
+      const relative = join(bench.appDir, source.path)
       const visible = uncommitted === undefined ? false : (yield* uncommitted).includes(relative)
-      yield* unit.files.remove(report)
+      yield* bench.files.remove(report)
       if (visible) {
         return yield* FlowAborted.make({
           message: `the test report ${relative} is not git-ignored: add it to .gitignore, then rerun`
@@ -79,7 +105,7 @@ export const evidenceAt = (
     }
     for (const tag of tags) {
       const result = yield* lintCommand(
-        unit.processes ?? nodeProcessExecutor,
+        bench.processes ?? nodeProcessExecutor,
         events,
         commandFor(source.argv, tag),
         appRoot
@@ -95,7 +121,7 @@ export const evidenceAt = (
  * gate the tests are not run and a written tag reads red, unproven.
  */
 export const gateEvidence = (
-  unit: EpicUnitContext,
+  bench: TestBench,
   workDir: string,
   tags: ReadonlyArray<string>,
   written: (tag: string) => boolean,
@@ -103,9 +129,9 @@ export const gateEvidence = (
 ): Effect.Effect<ReadonlyMap<string, CriterionStatus>, FlowError> =>
   Effect.gen(function* () {
     const verdict =
-      unit.testGate === undefined
+      bench.testGate === undefined
         ? "red"
-        : (yield* unit.testGate(workDir, events)).isClean
+        : (yield* bench.testGate(workDir, events)).isClean
           ? "green"
           : "red"
     return new Map(tags.map((tag) => [tag, written(tag) ? verdict : "missing"] as const))
@@ -113,7 +139,7 @@ export const gateEvidence = (
 
 // ---- The red phase ----------------------------------------------------------
 
-export const redTestsPrompt = (story: Story, tags: ReadonlyArray<string>): string =>
+export const redTestsPrompt = (story: RedPhaseSubject, tags: ReadonlyArray<string>): string =>
   [
     `Red phase of the story "${story.title}" (test-first). Write ONLY tests now — no production code.`,
     "",
@@ -178,10 +204,10 @@ export interface RedPhasePolicy {
  * parked or noted, as the policy says. The changed test files are frozen.
  */
 export const redPhaseOf =
-  (policy: RedPhasePolicy, unit: EpicUnitContext) =>
+  (policy: RedPhasePolicy, bench: TestBench) =>
   (
-    story: Story,
-    seats: StorySeats,
+    story: RedPhaseSubject,
+    seats: { readonly context: FlowContextShape },
     workDir: string,
     system: string,
     events: FlowEventsShape
@@ -229,14 +255,14 @@ export const redPhaseOf =
 
       const check = Effect.gen(function* () {
         const changed = testPaths(yield* git.uncommittedFiles)
-        const text = yield* tagsWritten(unit.files, workDir, changed)
+        const text = yield* tagsWritten(bench.files, workDir, changed)
         const written = (tag: string) => text.includes(tag)
         const statuses =
           policy.evidence === undefined
-            ? yield* gateEvidence(unit, workDir, tags, written, events)
+            ? yield* gateEvidence(bench, workDir, tags, written, events)
             : yield* evidenceAt(
                 policy.evidence,
-                unit,
+                bench,
                 workDir,
                 tags,
                 written,
@@ -270,7 +296,7 @@ export const redPhaseOf =
           })
         )
       }
-      if (policy.evidence === undefined && unit.testGate === undefined) {
+      if (policy.evidence === undefined && bench.testGate === undefined) {
         yield* events.publish(
           Info.make({
             message: `story ${story.id}: red phase: the gates name no test command, so the red tests were written but not run`
@@ -318,8 +344,8 @@ export const needsRedPhase = (story: Story): boolean =>
  */
 export const storiesTestFirst =
   (evidence: EvidenceSource | undefined) =>
-  (unit: EpicUnitContext): StoriesPolicy => {
-    const phase = redPhaseOf({ evidence, strict: false, park: false }, unit)
+  (bench: TestBench): StoriesPolicy => {
+    const phase = redPhaseOf({ evidence, strict: false, park: false }, bench)
     return {
       redPhase: (story, seats, workDir, system, events) =>
         needsRedPhase(story)
