@@ -1,6 +1,6 @@
 # ADR 0066: Units, Small Verified Runs an Outer Harness Launches
 
-Status: Proposed · Date: 2026-12-11 · Extends ADR 0017, ADR 0041, ADR 0053, ADR 0058
+Status: Accepted · Date: 2026-12-11 · Extends ADR 0017, ADR 0041, ADR 0053, ADR 0058
 
 ## Context
 

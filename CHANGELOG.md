@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.26.0
 
 ### Added
 
