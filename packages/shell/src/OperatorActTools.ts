@@ -88,7 +88,7 @@ export const controlListTool = Tool.make("control_list", {
 
 export const unitsWaitTool = Tool.make("units_wait", {
   description:
-    "Wait for the first of several unit runs to settle: returns its UnitResult (or why it ended with none) as soon as one exists, else after timeoutSeconds (default 120, at most 300) with every run still pending.",
+    "Wait for the first of several unit runs to settle: returns its UnitResult (or why it ended with none) as soon as one exists, else after timeoutSeconds (default 120, at most 300). pending lists the other runs; call again with them until it is empty.",
   parameters: Schema.Struct({
     runIds: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
     timeoutSeconds: Schema.optional(Schema.Int)
@@ -187,8 +187,9 @@ export const waitHandlers = (
         for (;;) {
           const outcomes = yield* Effect.forEach(runIds, (runId) => unitRun(deps, runId))
           const settled = outcomes.find(unitSettled)
+          // Every run not returned stays pending, settled or not: the next call returns it.
           const pending = outcomes
-            .filter((outcome) => outcome !== settled && !unitSettled(outcome))
+            .filter((outcome) => outcome !== settled)
             .map((outcome) => outcome.runId)
           const elapsed = (yield* Clock.currentTimeMillis) - startedAt
           if (settled !== undefined || elapsed >= timeoutMs) {

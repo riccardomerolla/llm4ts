@@ -213,7 +213,7 @@ export class UnitOutcome extends Schema.Class<UnitOutcome>("UnitOutcome")({
 export class UnitsWaitResult extends Schema.Class<UnitsWaitResult>("UnitsWaitResult")({
   /** The first of the runs to settle; absent when the wait timed out. */
   settled: Schema.optionalKey(UnitOutcome),
-  /** The runs still at work, in the order they were asked for. */
+  /** The other runs asked for, in their order: the next call returns one that has settled. */
   pending: Schema.Array(Schema.String),
   summary: Schema.String
 }) {}

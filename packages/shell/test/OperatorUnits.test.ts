@@ -313,6 +313,33 @@ describe("units_wait and unit_result", () => {
     })
   )
 
+  it.effect("keeps a run that settled at the same time pending, so the next call returns it", () =>
+    Effect.gen(function* () {
+      const { deps, memory } = yield* setup({
+        runs: [
+          unitRun("op-a", "a", { checkout: "/repo.worktrees/a" }),
+          unitRun("op-b", "b", { checkout: "/repo.worktrees/b" })
+        ]
+      })
+      for (const [checkout, id, runId] of [
+        ["/repo.worktrees/a", "a", "op-a"],
+        ["/repo.worktrees/b", "b", "op-b"]
+      ] as const) {
+        yield* memory.store.writeAtomic(
+          resultPath(checkout, id),
+          yield* resultText(accepted(id, runId))
+        )
+      }
+      const wait = waitHandlers(deps)
+      const first = yield* wait.units_wait({ runIds: ["op-a", "op-b"] }, context)
+      assert.strictEqual(first.settled?.runId, "op-a")
+      assert.deepStrictEqual(first.pending, ["op-b"])
+      const second = yield* wait.units_wait({ runIds: first.pending }, context)
+      assert.strictEqual(second.settled?.runId, "op-b")
+      assert.deepStrictEqual(second.pending, [])
+    })
+  )
+
   it.effect("times out with every run pending, and knows only units it started", () =>
     Effect.gen(function* () {
       const { deps } = yield* setup({ runs: [unitRun("op-a", "a")] })
