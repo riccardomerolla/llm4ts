@@ -88,7 +88,9 @@ const depsFor = (config: OperatorConfig) =>
       flows: () => Effect.succeed([]),
       now: Effect.succeed(t0 + 60_000),
       environment: {},
-      control: () => makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/repo" })
+      control: () => makeControlInbox({ files: memory.store, root: "/state/llm4ts/control/repo" }),
+      worktrees: () => Effect.succeed([repoPath]),
+      realPath: (path) => path
     }
     return deps
   })
@@ -198,7 +200,9 @@ describe("OperatorServer", () => {
       assert.include(names, "preflight")
       assert.include(names, "run_status")
       assert.include(names, "run_wait")
-      for (const act of ["start_run", "stop_run", "retro_start", "approve"]) {
+      assert.include(names, "units_wait")
+      assert.include(names, "unit_result")
+      for (const act of ["start_run", "stop_run", "retro_start", "approve", "start_unit"]) {
         assert.notInclude(names, act)
       }
     })
@@ -211,6 +215,8 @@ describe("OperatorServer", () => {
       assert.include(names, "start_run")
       assert.include(names, "stop_run")
       assert.include(names, "retro_start")
+      assert.include(names, "start_unit")
+      assert.include(names, "start_units")
       assert.include(names, "preflight")
       assert.notInclude(names, "approve")
     })
@@ -223,6 +229,7 @@ describe("OperatorServer", () => {
       assert.include(names, "approve")
       assert.notInclude(names, "start_run")
       assert.notInclude(names, "stop_run")
+      assert.notInclude(names, "start_units")
     })
   )
 

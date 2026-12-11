@@ -17,6 +17,7 @@ import {
 } from "@llm4ts/flow/OperatorSchemas"
 import type { OperatorKnobs } from "@llm4ts/flow/OperatorSchemas"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
+import { encodeBrief, isWritingKind, type UnitBrief } from "@llm4ts/flow/Unit"
 import { checkoutBusy, type LiveHolder } from "@llm4ts/flow/WriterLock"
 import { prepareLaunch, type FlagAssignment } from "./Config.ts"
 import { FlowLaunchError, type FlowProcessHandle, type FlowProcessShape } from "./FlowProcess.ts"
@@ -49,6 +50,16 @@ export interface StartRun {
   readonly flow: { readonly name: string; readonly path: string }
   readonly knobs: OperatorKnobs
   readonly baseEnvironment: Readonly<Record<string, string | undefined>>
+  /**
+   * The checkout to run in: a worktree of the repository the caller has
+   * checked `git worktree list` names. The repository's own when absent.
+   */
+  readonly checkout?: string
+  /**
+   * A unit (ADR 0066): its brief, and its answer when it asked, go to files
+   * in the run's log folder, and the flow reads them from there.
+   */
+  readonly unit?: { readonly brief: UnitBrief; readonly answer?: string }
 }
 
 export interface RunSupervisorShape {
@@ -123,6 +134,14 @@ interface LiveRun {
 
 const isActive = (run: OperatorRun): boolean => run.state === "starting" || run.state === "running"
 
+/** The `unit` flow's own arguments: the brief and answer files, and the result as JSON. */
+const unitArgs = (logDir: string, answer: string | undefined): ReadonlyArray<string> => [
+  "--brief",
+  join(logDir, "brief.json"),
+  ...(answer === undefined ? [] : ["--answer", join(logDir, "answer.md")]),
+  "--json"
+]
+
 /** The server's own bearer token never reaches a child flow. */
 const childEnvironment = (
   base: Readonly<Record<string, string | undefined>>
@@ -167,6 +186,11 @@ export const makeRunSupervisor = (
     const orphansStopping = new Map<string, Deferred.Deferred<OperatorRun>>()
     const lock = yield* Semaphore.make(1)
     const watchers = yield* Scope.make()
+
+    // A run writes unless its flow only reads, or it is a review or explore unit.
+    const writes = (run: Pick<OperatorRun, "flow" | "unit">): boolean =>
+      !readOnlyFlows.has(run.flow) && (run.unit === undefined || isWritingKind(run.unit.kind))
+    const checkoutOf = (run: OperatorRun, repo: SupervisorRepo): string => run.checkout ?? repo.path
 
     const isOrphan = (run: OperatorRun): boolean =>
       isActive(run) && !live.has(run.runId) && !launching.has(run.runId)
@@ -232,12 +256,40 @@ export const makeRunSupervisor = (
             const repeated = existing.find((run) => run.requestId === requestId)
             if (repeated !== undefined) return repeated
           }
-          if (!readOnlyFlows.has(request.flow.name)) {
-            const busy = existing.filter((run) => isActive(run) && !readOnlyFlows.has(run.flow))
+          const checkout = request.checkout ?? request.repo.path
+          const unit =
+            request.unit === undefined
+              ? undefined
+              : {
+                  id: request.unit.brief.id,
+                  kind: request.unit.brief.kind,
+                  ...(request.unit.brief.swarm === undefined
+                    ? {}
+                    : { swarm: request.unit.brief.swarm })
+                }
+          const active = existing.filter(
+            (run) => isActive(run) && checkoutOf(run, request.repo) === checkout
+          )
+          // Two processes on one unit's state would overwrite each other's.
+          const same =
+            unit === undefined ? undefined : active.find((run) => run.unit?.id === unit.id)
+          if (same !== undefined) {
+            return yield* new RunInProgress({
+              message: `unit ${same.unit?.id ?? ""} already runs in ${checkout} (${same.runId})`,
+              runId: same.runId
+            })
+          }
+          // One writer per checkout (ADR 0058): writing runs in other
+          // worktrees of the repository, and runs that only read, do not count.
+          if (writes({ flow: request.flow.name, ...(unit === undefined ? {} : { unit }) })) {
+            const busy = active.filter(writes)
             const [newest] = busy
             if (newest !== undefined && busy.length >= options.parallelRuns) {
               return yield* new RunInProgress({
-                message: `${request.repo.id} already runs ${newest.flow} (${newest.runId})`,
+                message:
+                  checkout === request.repo.path
+                    ? `${request.repo.id} already runs ${newest.flow} (${newest.runId})`
+                    : `${checkout} already runs ${newest.flow} (${newest.runId})`,
                 runId: newest.runId
               })
             }
@@ -245,7 +297,7 @@ export const makeRunSupervisor = (
             // before anything is recorded or spawned.
             if (writesAlone && options.writerHolder !== undefined) {
               const held = yield* options
-                .writerHolder(request.repo.path)
+                .writerHolder(checkout)
                 .pipe(Effect.catch(() => Effect.succeed(undefined)))
               if (held !== undefined) {
                 return yield* new RunInProgress({
@@ -261,9 +313,16 @@ export const makeRunSupervisor = (
           for (let attempt = 0; attempt < 16 && taken(runId); attempt++) {
             runId = `op-${startedAt}-${random()}`
           }
-          const tracePath = join(request.repo.path, ".llm4ts", `trace-${startedAt}.jsonl`)
+          // Two runs started in one millisecond in one checkout get two traces.
+          const traces = new Set(existing.map((run) => run.tracePath))
+          let stamp = startedAt
+          while (traces.has(join(checkout, ".llm4ts", `trace-${stamp}.jsonl`))) stamp++
+          const tracePath = join(checkout, ".llm4ts", `trace-${stamp}.jsonl`)
           const logDir = join(stateDir(request.repo.id), "runs", runId)
-          const args = knobsToArgs(request.flow.name, request.knobs)
+          const args =
+            request.unit === undefined
+              ? knobsToArgs(request.flow.name, request.knobs)
+              : unitArgs(logDir, request.unit.answer)
           const starting = new OperatorRun({
             runId,
             repo: request.repo.id,
@@ -274,7 +333,9 @@ export const makeRunSupervisor = (
             tracePath,
             logDir,
             state: "starting",
-            ...(requestId === undefined ? {} : { requestId })
+            ...(requestId === undefined ? {} : { requestId }),
+            ...(checkout === request.repo.path ? {} : { checkout }),
+            ...(unit === undefined ? {} : { unit })
           })
           // Refused before anything is recorded: a bad knob, a broken config
           // file, a project file that is not trusted, or a setting the flow
@@ -294,13 +355,22 @@ export const makeRunSupervisor = (
           }).pipe(Effect.mapError((error) => new FlowLaunchError({ message: error.message })))
           launching.add(runId)
           return yield* Effect.gen(function* () {
+            if (request.unit !== undefined) {
+              yield* options.files.writeAtomic(
+                join(logDir, "brief.json"),
+                `${yield* encodeBrief(request.unit.brief).pipe(Effect.orDie)}\n`
+              )
+              if (request.unit.answer !== undefined) {
+                yield* options.files.writeAtomic(join(logDir, "answer.md"), request.unit.answer)
+              }
+            }
             yield* record(starting)
             const handle = yield* options.process
               .start({
                 flowPath: request.flow.path,
                 args,
                 environment: plan.environment,
-                cwd: request.repo.path,
+                cwd: checkout,
                 stdio: { stdout: join(logDir, "stdout.log"), stderr: join(logDir, "stderr.log") },
                 detached: true
               })

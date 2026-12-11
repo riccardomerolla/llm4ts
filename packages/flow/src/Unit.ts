@@ -312,6 +312,12 @@ export const decodeBrief = (text: string): Effect.Effect<UnitBrief, UnitBriefInv
     Effect.mapError((error) => UnitBriefInvalid.make({ message: `brief: ${error.message}` }))
   )
 
+/** A brief as the JSON file `llm4ts unit --brief` reads. */
+export const encodeBrief = (brief: UnitBrief): Effect.Effect<string, Schema.SchemaError> =>
+  Effect.map(Schema.encodeEffect(UnitBrief)(brief), (encoded) =>
+    JSON.stringify(encoded, undefined, 2)
+  )
+
 // ---- The result -------------------------------------------------------------
 
 /** What is undecided, the options the unit sees and the evidence (ADR 0066 decision 3). */

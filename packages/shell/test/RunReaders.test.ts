@@ -16,7 +16,7 @@ import { TraceLine } from "@llm4ts/flow/FlowRecorder"
 import { makeMemoryPlainFileStore } from "@llm4ts/flow/Persistence"
 import { digestedTags } from "@llm4ts/runner/EventPresentation"
 import {
-  costsOfRun,
+  costsOfRuns,
   foldTrace,
   meaningfulEventsAfter,
   meaningfulKinds,
@@ -163,7 +163,7 @@ describe("RunReaders", () => {
   )
 
   it.effect(
-    "costsOfRun tops a short trace up from its ledger line, and flags a trace that says more",
+    "costsOfRuns tops a short trace up from its ledger line, and flags a trace that says more",
     () =>
       Effect.gen(function* () {
         const used = TokensUsed.make({
@@ -203,7 +203,9 @@ describe("RunReaders", () => {
               .join("\n") + "\n"
         })
         // The trace holds $1.50 of a $2 run: the ledger line supplies the rest.
-        const costs = yield* costsOfRun(files, "/t/trace.jsonl", "/t/costs.jsonl", "run-1")
+        const costs = yield* costsOfRuns(files, [
+          { tracePath: "/t/trace.jsonl", ledgerPath: "/t/costs.jsonl", runId: "run-1" }
+        ])
         assert.strictEqual(costs.total, 2)
         assert.strictEqual(costs.ledger, 2)
         assert.closeTo(costs.fromLedger ?? 0, 0.5, 1e-9)
@@ -213,13 +215,34 @@ describe("RunReaders", () => {
           "/t/trace.jsonl": encode([event(1, used)]),
           "/t/costs.jsonl": JSON.stringify(recordOf("run-1", 1)) + "\n"
         })
-        const more = yield* costsOfRun(trace, "/t/trace.jsonl", "/t/costs.jsonl", "run-1")
+        const more = yield* costsOfRuns(trace, [
+          { tracePath: "/t/trace.jsonl", ledgerPath: "/t/costs.jsonl", runId: "run-1" }
+        ])
         assert.strictEqual(more.total, 1.5)
         assert.isUndefined(more.fromLedger)
         assert.isTrue(more.differs)
-        const none = yield* costsOfRun(files, "/t/trace.jsonl", "/t/costs.jsonl", "other")
+        const none = yield* costsOfRuns(files, [
+          { tracePath: "/t/trace.jsonl", ledgerPath: "/t/costs.jsonl", runId: "other" }
+        ])
         assert.isUndefined(none.ledger)
         assert.isFalse(none.differs)
+        // A swarm's runs add up; one run's trace that says more makes the sum differ.
+        const both = yield* storeOf({
+          "/t/trace.jsonl": encode([event(1, used)]),
+          "/u/trace.jsonl": encode([{ ...event(1, used), runId: "run-2" }]),
+          "/t/costs.jsonl": JSON.stringify(recordOf("run-1", 2)) + "\n",
+          "/u/costs.jsonl": JSON.stringify(recordOf("run-2", 1)) + "\n"
+        })
+        const swarm = yield* costsOfRuns(both, [
+          { tracePath: "/t/trace.jsonl", ledgerPath: "/t/costs.jsonl", runId: "run-1" },
+          { tracePath: "/u/trace.jsonl", ledgerPath: "/u/costs.jsonl", runId: "run-2" }
+        ])
+        assert.strictEqual(swarm.total, 3.5)
+        assert.strictEqual(swarm.ledger, 3)
+        assert.isTrue(swarm.differs)
+        const nothing = yield* costsOfRuns(both, [])
+        assert.strictEqual(nothing.total, 0)
+        assert.isUndefined(nothing.ledger)
       })
   )
 })

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs"
+import { readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
 import type * as Cause from "effect/Cause"
@@ -6,12 +6,14 @@ import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import type { ServeError } from "effect/http/HttpServerError"
-import type { PersistenceError } from "@llm4ts/flow/FlowError"
+import { describeFlowError, type PersistenceError } from "@llm4ts/flow/FlowError"
+import { ReadFailed } from "@llm4ts/flow/OperatorSchemas"
 import { nodeListTraces } from "./Costs.ts"
 import { collectDoctorReport } from "@llm4ts/runner/Doctor"
 import { httpProbe, rosterReport } from "@llm4ts/runner/ExecutorRoster"
 import { interruptOnSignal, type SignalSource } from "@llm4ts/runner/FlowRunner"
 import { nodePlainFileStore } from "@llm4ts/runner/NodePlainFileStore"
+import { nodeProcessExecutor } from "@llm4ts/runner/NodeProcessExecutor"
 import { nodeWriterLock, writerLockPath } from "@llm4ts/runner/NodeWriterLock"
 import { nodeTranscriptFiles } from "@llm4ts/runner/Transcripts"
 import { nodeListEpics } from "./Watch.ts"
@@ -93,6 +95,48 @@ export const nodeWriterHolder =
       .pipe(Effect.map((live) => (live === undefined ? undefined : { path, live })))
   }
 
+/** A path with every link resolved, or `undefined` when nothing is there. */
+export const nodeRealPath = (path: string): string | undefined => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+/** The paths of `git worktree list --porcelain`, in its order: the main checkout first. */
+export const worktreePaths = (porcelain: ReadonlyArray<string>): ReadonlyArray<string> =>
+  porcelain.flatMap((line) =>
+    line.startsWith("worktree ") ? [line.slice("worktree ".length)] : []
+  )
+
+/**
+ * The checkouts git lists for a repository, with their links resolved; one
+ * that is gone from disk (a prunable worktree) is left out.
+ */
+export const nodeWorktrees = (repoPath: string): Effect.Effect<ReadonlyArray<string>, ReadFailed> =>
+  nodeProcessExecutor
+    .run(["git", "worktree", "list", "--porcelain"], repoPath, { GIT_TERMINAL_PROMPT: "0" })
+    .pipe(
+      Effect.mapError((error) =>
+        ReadFailed.make({ message: `git worktree list: ${describeFlowError(error)}` })
+      ),
+      Effect.flatMap((result) =>
+        result.exitCode === 0
+          ? Effect.succeed(
+              worktreePaths(result.stdout).flatMap((path) => {
+                const real = nodeRealPath(path)
+                return real === undefined ? [] : [real]
+              })
+            )
+          : Effect.fail(
+              ReadFailed.make({
+                message: `git worktree list in ${repoPath} exited ${result.exitCode}: ${result.stderr.join(" ").trim()}`
+              })
+            )
+      )
+    )
+
 /** A file's text, or `undefined` when it cannot be read (the `mcp` config and token file). */
 export const nodeRead = (path: string): Effect.Effect<string | undefined> =>
   Effect.sync(() => {
@@ -158,7 +202,9 @@ export const nodeOperatorRuntime = (
       discoverFlows(tierPaths(repoPath)).pipe(Effect.provide(NodeFileSystem.layer)),
     now: Clock.currentTimeMillis,
     environment,
-    control: (repoPath) => inboxOf(nodePlainFileStore, environment, repoPath)
+    control: (repoPath) => inboxOf(nodePlainFileStore, environment, repoPath),
+    worktrees: nodeWorktrees,
+    realPath: nodeRealPath
   },
   flowProcess: nodeFlowProcess,
   serve: runOperatorServer,

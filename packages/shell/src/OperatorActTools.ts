@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
@@ -12,6 +13,9 @@ import {
   ReadFailed,
   RunInProgress,
   RunWaitResult,
+  UnitOutcome,
+  UnitsWaitResult,
+  UnknownCheckout,
   UnknownEpic,
   UnknownFlow,
   UnknownRepo,
@@ -20,6 +24,7 @@ import {
   type OperatorRunState
 } from "@llm4ts/flow/OperatorSchemas"
 import { retroApprovalOf, retroPaths } from "@llm4ts/flow/Retro"
+import { refuseNested, UnitBrief, UnitNested } from "@llm4ts/flow/Unit"
 import { emptyTree } from "@llm4ts/runner/AgentTree"
 import {
   TraceUnreadable,
@@ -39,8 +44,11 @@ import {
   readFailed,
   resolveRun,
   tracePending,
+  unitOutcomeOf,
+  unitSettled,
   type Repo
 } from "./OperatorRuns.ts"
+import type { StartRun } from "./RunSupervisor.ts"
 
 /**
  * The operator's `run_wait` and act tools (`llm4ts mcp`, ADR 0041): waiting on
@@ -78,13 +86,51 @@ export const controlListTool = Tool.make("control_list", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
 
-export const waitToolkit = Toolkit.make(runWaitTool, controlListTool)
+export const unitsWaitTool = Tool.make("units_wait", {
+  description:
+    "Wait for the first of several unit runs to settle: returns its UnitResult (or why it ended with none) as soon as one exists, else after timeoutSeconds (default 120, at most 300) with every run still pending.",
+  parameters: Schema.Struct({
+    runIds: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+    timeoutSeconds: Schema.optional(Schema.Int)
+  }),
+  success: UnitsWaitResult,
+  failure: Schema.Union([UnknownRun, ReadFailed])
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+
+export const unitResultTool = Tool.make("unit_result", {
+  description:
+    "Where one unit run stands: its UnitResult once written, why it ended with none, or that it is still at work.",
+  parameters: Schema.Struct({ runId: Schema.String }),
+  success: UnitOutcome,
+  failure: Schema.Union([UnknownRun, ReadFailed])
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+
+export const waitToolkit = Toolkit.make(runWaitTool, controlListTool, unitsWaitTool, unitResultTool)
 
 const pollInterval = "500 millis"
 const defaultWaitSeconds = 120
 const maxWaitSeconds = 300
 
 const isActive = (state: OperatorRunState): boolean => state === "starting" || state === "running"
+
+const waitMillis = (timeoutSeconds: number | undefined): number =>
+  Math.min(Math.max(0, timeoutSeconds ?? defaultWaitSeconds), maxWaitSeconds) * 1_000
+
+/** A unit run this server started, and where it stands now. */
+const unitRun = (deps: OperatorDeps, runId: string) =>
+  Effect.gen(function* () {
+    const run = yield* deps.supervisor.get(runId)
+    if (run?.unit === undefined) {
+      return yield* UnknownRun.make({
+        message: `${runId} is not a unit run this server started: start_unit names one`
+      })
+    }
+    return yield* unitOutcomeOf(deps, run)
+  })
 
 const emptyFold = (): TraceFold => ({ lines: [], state: emptyTree(), seq: 0 })
 
@@ -95,8 +141,7 @@ export const waitHandlers = (
     run_wait: ({ runId, sinceSeq, timeoutSeconds }) =>
       Effect.gen(function* () {
         const since = sinceSeq ?? 0
-        const timeoutMs =
-          Math.min(Math.max(0, timeoutSeconds ?? defaultWaitSeconds), maxWaitSeconds) * 1_000
+        const timeoutMs = waitMillis(timeoutSeconds)
         const run = yield* resolveRun(deps, runId)
         const epic = yield* epicOfRun(deps, run)
         const startedAt = yield* Clock.currentTimeMillis
@@ -133,7 +178,34 @@ export const waitHandlers = (
         const repo = yield* resolveRepo(deps.config, repoId)
         yield* epicDirOf(deps, repo, epic)
         return yield* inboxListing(deps.control(repo.path), epic)
-      })
+      }),
+
+    units_wait: ({ runIds, timeoutSeconds }) =>
+      Effect.gen(function* () {
+        const timeoutMs = waitMillis(timeoutSeconds)
+        const startedAt = yield* Clock.currentTimeMillis
+        for (;;) {
+          const outcomes = yield* Effect.forEach(runIds, (runId) => unitRun(deps, runId))
+          const settled = outcomes.find(unitSettled)
+          const pending = outcomes
+            .filter((outcome) => outcome !== settled && !unitSettled(outcome))
+            .map((outcome) => outcome.runId)
+          const elapsed = (yield* Clock.currentTimeMillis) - startedAt
+          if (settled !== undefined || elapsed >= timeoutMs) {
+            return UnitsWaitResult.make({
+              ...(settled === undefined ? {} : { settled }),
+              pending,
+              summary:
+                settled === undefined
+                  ? `no unit settled in ${Math.round(timeoutMs / 1_000)} s; ${pending.length} pending`
+                  : `${settled.summary}; ${pending.length} pending`
+            })
+          }
+          yield* Effect.sleep(pollInterval)
+        }
+      }),
+
+    unit_result: ({ runId }) => unitRun(deps, runId)
   })
 
 // ---- Act tools ----------------------------------------------------------------------------
@@ -255,12 +327,73 @@ export const storySkipTool = Tool.make("story_skip", {
   failure: steerFailures
 }).annotate(Tool.Destructive, true)
 
+const StartUnitParams = Schema.Struct({
+  repo: repoParam,
+  /**
+   * An absolute path to a worktree of the repository, as `git worktree list`
+   * names it; the repository's own checkout when left out.
+   */
+  path: Schema.optional(Schema.String),
+  brief: UnitBrief,
+  /** The answer to the question the unit asked: start the same brief again with it. */
+  answer: Schema.optional(Schema.String),
+  requestId: Schema.optional(Schema.String)
+})
+
+export const StartedUnit = Schema.Struct({
+  runId: Schema.String,
+  unit: Schema.String,
+  /** The checkout the unit runs in. */
+  checkout: Schema.String,
+  pid: Schema.optionalKey(Schema.Int)
+})
+
+const unitStartFailures = Schema.Union([
+  NotAllowed,
+  UnitNested,
+  InvalidKnob,
+  UnknownRepo,
+  UnknownCheckout,
+  UnknownFlow,
+  ReadFailed,
+  FlowLaunchError,
+  RunInProgress,
+  PersistenceError
+])
+
+export const startUnitTool = Tool.make("start_unit", {
+  description:
+    "Start one unit (ADR 0066) in the background on a typed brief (code, fix, review or explore), in the repository's checkout or in one of its git worktrees; returns the run id at once. units_wait and unit_result read its UnitResult. One writing unit runs per checkout; review and explore units run beside it. A unit's own agents cannot start units.",
+  parameters: StartUnitParams,
+  success: StartedUnit,
+  failure: unitStartFailures
+}).annotate(Tool.Destructive, false)
+
+export const StartUnitsOut = Schema.Struct({
+  started: Schema.Array(StartedUnit),
+  refused: Schema.Array(
+    Schema.Struct({ unit: Schema.String, error: Schema.String, message: Schema.String })
+  )
+})
+
+export const startUnitsTool = Tool.make("start_units", {
+  description:
+    "Start several units, one by one as start_unit would, with no scheduling: each is started or refused on its own, and the refusals say why.",
+  parameters: Schema.Struct({
+    units: Schema.Array(StartUnitParams).check(Schema.isMinLength(1))
+  }),
+  success: StartUnitsOut,
+  failure: Schema.Union([NotAllowed, UnitNested])
+}).annotate(Tool.Destructive, false)
+
 export const actToolkit = Toolkit.make(
   startRunTool,
   stopRunTool,
   retroStartTool,
   storyRetryTool,
   storySkipTool,
+  startUnitTool,
+  startUnitsTool,
   approveTool
 )
 
@@ -397,7 +530,12 @@ export const actHandlers = (
     ? Effect.void
     : Effect.fail(NotAllowed.make({ message: "this server was not started with --allow-approve" }))
 
-  const startFlow = (repo: Repo, name: string, knobs: OperatorKnobs) =>
+  const startFlow = (
+    repo: Repo,
+    name: string,
+    knobs: OperatorKnobs,
+    unit: Pick<StartRun, "checkout" | "unit"> = {}
+  ) =>
     Effect.gen(function* () {
       const flows = yield* deps.flows(repo.path).pipe(Effect.mapError(readFailed))
       const flow = flows.find((candidate) => candidate.name === name)
@@ -406,18 +544,67 @@ export const actHandlers = (
           message: `unknown flow '${name}' in ${repo.id}: list_flows names the flows it can start`
         })
       }
-      const run = yield* deps.supervisor.start({
+      return yield* deps.supervisor.start({
         repo,
         flow: { name: flow.name, path: flow.path },
         knobs,
-        baseEnvironment: deps.environment
+        baseEnvironment: deps.environment,
+        ...unit
       })
+    })
+
+  const started = (run: OperatorRun) => ({
+    runId: run.runId,
+    ...(run.tracePath === undefined ? {} : { tracePath: run.tracePath }),
+    ...(run.pid === undefined ? {} : { pid: run.pid })
+  })
+
+  /**
+   * The checkout a unit runs in. A client names no path but a worktree that
+   * `git worktree list` lists for the repository (ADR 0066 decision 11).
+   */
+  const checkoutFor = (repo: Repo, path: string | undefined) =>
+    Effect.gen(function* () {
+      if (path === undefined) return repo.path
+      const refused = UnknownCheckout.make({
+        message: `${path} is not a checkout of ${repo.id}: a unit runs in a worktree \`git worktree list\` names for it`
+      })
+      const real = isAbsolute(path) ? deps.realPath(path) : undefined
+      if (real === undefined) return yield* refused
+      const listed = yield* deps.worktrees(repo.path)
+      if (!listed.includes(real)) return yield* refused
+      return real === deps.realPath(repo.path) ? repo.path : real
+    })
+
+  const startUnit = (params: typeof StartUnitParams.Type) =>
+    Effect.gen(function* () {
+      const repo = yield* resolveRepo(deps.config, params.repo)
+      const { brief } = params
+      // The brief's names reach the flow's environment: names, never paths.
+      yield* validateKnobs({
+        ...(brief.pack === undefined ? {} : { pack: brief.pack }),
+        ...(brief.coder === undefined ? {} : { coder: brief.coder })
+      })
+      const checkout = yield* checkoutFor(repo, params.path)
+      const run = yield* startFlow(
+        repo,
+        "unit",
+        params.requestId === undefined ? {} : { requestId: params.requestId },
+        {
+          ...(checkout === repo.path ? {} : { checkout }),
+          unit: { brief, ...(params.answer === undefined ? {} : { answer: params.answer }) }
+        }
+      )
       return {
         runId: run.runId,
-        ...(run.tracePath === undefined ? {} : { tracePath: run.tracePath }),
+        unit: brief.id,
+        checkout,
         ...(run.pid === undefined ? {} : { pid: run.pid })
       }
     })
+
+  // No unit starts a unit (ADR 0066 decision 9), whichever way it asks.
+  const unitsAllowed = Effect.andThen(requireRun, refuseNested(deps.environment))
 
   // Whoever may start and stop a run may steer it (ADR 0057).
   const steer = (
@@ -444,7 +631,7 @@ export const actHandlers = (
         yield* requireRun
         const repo = yield* resolveRepo(deps.config, params.repo)
         const knobs = yield* validateKnobs(knobsOf(params))
-        return yield* startFlow(repo, params.flow, knobs)
+        return started(yield* startFlow(repo, params.flow, knobs))
       }),
 
     stop_run: ({ runId }) => Effect.andThen(requireRun, deps.supervisor.stop(runId)),
@@ -464,9 +651,37 @@ export const actHandlers = (
         }
         // The client's values, checked like start_run's; the --epic flag itself is ours.
         yield* validateKnobs({ epic, ...(run === undefined ? {} : { flags: ["--run", run] }) })
-        return yield* startFlow(repo, "epic-retro", {
-          flags: ["--epic", epic, ...(run === undefined ? [] : ["--run", run])]
-        })
+        return started(
+          yield* startFlow(repo, "epic-retro", {
+            flags: ["--epic", epic, ...(run === undefined ? [] : ["--run", run])]
+          })
+        )
+      }),
+
+    start_unit: (params) => Effect.andThen(unitsAllowed, startUnit(params)),
+
+    start_units: ({ units }) =>
+      Effect.gen(function* () {
+        yield* unitsAllowed
+        const outcomes = yield* Effect.forEach(units, (params) =>
+          startUnit(params).pipe(
+            Effect.map((unit) => ({ _tag: "Started" as const, unit })),
+            Effect.catch((error) =>
+              Effect.succeed({
+                _tag: "Refused" as const,
+                refusal: { unit: params.brief.id, error: error._tag, message: error.message }
+              })
+            )
+          )
+        )
+        return {
+          started: outcomes.flatMap((outcome) =>
+            outcome._tag === "Started" ? [outcome.unit] : []
+          ),
+          refused: outcomes.flatMap((outcome) =>
+            outcome._tag === "Refused" ? [outcome.refusal] : []
+          )
+        }
       }),
 
     story_retry: ({ repo, epic, story, requestId }) => steer(repo, epic, retryOf(story), requestId),
