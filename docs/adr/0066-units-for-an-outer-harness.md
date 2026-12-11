@@ -56,32 +56,59 @@ The design:
      rounds.
    - `fix`: a failing gate or a list of findings, and owned paths. As
      `code` without the red tests.
-   - `review`: a diff or a branch. The lenses and the judge read it. The
-     unit writes nothing.
+   - `review`: a commit or a range of commits, never the working tree, so
+     what it reads cannot change under it. The lenses and the judge read
+     it. The unit writes nothing.
    - `explore`: a question. The answer names files and lines. The unit
      writes nothing.
 
    Every brief also carries an id, the coder, an optional pack, optional
    gate commands and a test command, optional limits (fix rounds, wall
-   clock), `handBack` (`commit`, the default, or `dirty`) and an optional
+   clock, questions), `handBack` (`commit`, the default, or `dirty`) and an optional
    `swarm` label. A brief that does not decode is refused before any agent
    is called.
 
 2. **Every unit ends with a `UnitResult`**, written to
-   `.llm4ts/units/<id>/result.json` and printed with `--json`: the kind,
-   the run id, a verdict (`accepted`, `rejected`, `failed`, `question`), the
-   findings, each gate with whether it passed and the tail of its output,
-   the judge's dimensions, the commit when there is one, the frozen test
-   files, the rounds used and the cost. The process exits 0 on `accepted`
-   and non-zero otherwise.
+   `.llm4ts/units/<id>/result.json` and printed with `--json`. It is a
+   tagged union by kind, and each kind has its own verdicts:
+   - `code` and `fix`: `accepted`, `question` or `failed`.
+   - `review`: `pass`, `fail` or `failed`. A review that finds problems
+     did its work, so `fail` is an answer and `failed` is a unit that
+     could not review.
+   - `explore`: `answered` or `failed`.
+
+   Every result carries the run id, the base commit, the findings, the
+   rounds used and the cost. A writing unit adds each gate with whether it
+   passed and the tail of its output, the judge's dimensions, the commit
+   when there is one and the frozen test files.
+
+   The process exits 0 on `accepted`, `pass` or `answered`, 1 on a review's
+   `fail`, 2 on `question` and 3 on `failed`. With no result file the unit
+   never got as far as a verdict.
+
 3. **A question is a result.** When the gates or the judge stay red after
    the unit's rounds, the verdict is `question` and the result carries a
    `UnitQuestion` (what is undecided, the options the unit sees, the
    evidence). The harness runs the same brief again with an `answer`. The
-   unit resumes from `UnitState` (`.llm4ts/units/<id>/state.json`: base
-   commit, red commit, frozen files, phase, rounds used, answers received),
-   so the red tests are not written again. A brief with an id that already
-   has an `accepted` result returns that result.
+   unit resumes from `UnitState` (`.llm4ts/units/<id>/state.json`: the
+   brief's hash, base commit, frozen files with their hashes, phase, rounds
+   used, answers received), so the red tests are not written again.
+   - Each answer grants the brief's fix rounds again. A unit asks at most
+     three questions (a limit in the brief), then its verdict is `failed`.
+   - A unit that reaches its wall-clock limit asks a fixed question: out of
+     time at this phase, continue or not. The limit is per process, so a
+     resumed unit starts a new clock. A timeout counts as one of the
+     unit's questions.
+   - The brief's hash covers what the work is: kind, goal or findings,
+     acceptance criteria, owned paths and gates. The same id with the same
+     hash resumes the unit, or returns its result when it has a final one.
+     The same id with another hash is refused with the typed
+     `UnitBriefChanged`. The coder, the limits, `handBack` and `swarm` are
+     outside the hash, so a unit that asked can be resumed on another
+     executor or with more time.
+   - `llm4ts unit --drop <id>` removes `.llm4ts/units/<id>/` and nothing
+     else. The working tree is the harness's to reset, and the result
+     names the base commit to reset to.
 4. **The flow composes what the epic already uses.** The red phase,
    the perimeter gate and the gate composition are narrowed to types that
    name neither a story nor an epic, and both the epic and the unit call
@@ -92,22 +119,32 @@ The design:
    commands in the brief, a `code` or `fix` unit is refused with a typed
    error that says what to add. The judge's dimensions come from the pack,
    or are a generic set; the kit rubric in `storyDimensions` is not used.
-6. **Hand-back.** With `handBack: commit` a green `code` or `fix` unit
-   leaves its work committed on the branch the checkout already had, and
-   the result names the commit. With `dirty` it leaves the changes
-   uncommitted and lists the files. A unit that is not `accepted` commits
-   nothing beyond its frozen red tests.
+6. **A unit commits once or never.** With `handBack: commit` an `accepted`
+   unit makes one commit, after the judge passes, on the branch the
+   checkout already had, and the result names it. With `dirty` it leaves
+   the changes uncommitted and lists the files. A unit that is not
+   `accepted` commits nothing: its tests and code stay uncommitted in the
+   working tree, where a resume finds them. Two things follow:
+   - `implementPlanFlow` gains an option that leaves out its commit at the
+     end of a task. The unit commits itself.
+   - The freeze is not a commit. `UnitState` records a hash per frozen
+     file, and the unit gives `frozenTestsGate` the frozen files whose
+     hash changed. The gate is already a function of two lists of paths.
 7. **One writing unit per checkout** follows from ADR 0058 unchanged: the
-   flow process holds the lock. `review` and `explore` do not take it.
+   flow process holds the lock. `review` and `explore` do not take it, so
+   they run beside a writing unit. `explore` may read a tree that is
+   changing.
 8. **Executors are the harness's to spread.** The roster (ADR 0019) is a
    service inside one process, so separate units do not see each other's
    leases. Each brief names its coder, and the skill tells the harness to
    spread units across executors and to cap a wave.
 9. **No units inside a unit.** The flow sets `LLM4TS_UNIT` in the
    environment of every agent it starts. `llm4ts unit` and `start_unit`
-   refuse with the typed `UnitNested` when it is set.
+   refuse every kind, the read-only ones included, with the typed
+   `UnitNested` when it is set.
 10. **CLI.** `llm4ts unit --brief <file> [--answer <file>] [--json]` runs
     one unit in the current directory, or in `--repo <path>`.
+    `llm4ts unit --drop <id>` forgets one.
 11. **MCP, on the operator server:**
     - `start_unit`: a brief, a repository id and an optional `path`. The
       server accepts the path only when `git worktree list` for the
@@ -138,8 +175,12 @@ The design:
   prototype the judge and the typed judgments were missing from the count.
 - Units appear in `list_runs` and `watch` as runs. `.llm4ts/units/` grows by
   one small folder per unit and is never pruned by llm4ts.
-- A wall-clock limit ends a unit as `failed` with the reason. Its state
-  stays, so the same brief continues it.
+- A unit that asked or failed leaves unfinished changes uncommitted in the
+  harness's checkout. A harness that will not resume it resets the tree
+  itself.
+- A harness commits its own work before it asks for a `review` of it.
+- A flow process that dies before the commit leaves the work uncommitted
+  in the tree. The same brief resumes it.
 
 ## Delivery
 
@@ -161,5 +202,12 @@ The design:
   proves too weak.
 - **The server creates the worktree.** It removes the path from
   `start_unit` and gives isolation back to llm4ts.
+- **Freezing the red tests in a commit**, as the epic does. The unit would
+  commit on the harness's branch before it is green, and `handBack: dirty`
+  could not be kept.
+- **`--drop` restores the working tree.** It deletes files in a checkout
+  llm4ts does not own, and the harness may want the partial work.
+- **Read-only units inside a unit.** A coder could ask another vendor for
+  a review of its own work. The harness can ask after the unit returns.
 - **A cost ceiling per unit or swarm.** Left until a real session asks for
   it; the limits are rounds and wall clock.
