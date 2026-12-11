@@ -141,6 +141,31 @@ export const unitTitle = (brief: WritingBrief): string => {
 }
 
 /**
+ * The commands a writing unit is held to (ADR 0066 decision 5): the brief's
+ * gates, else the pack's, then its test command and a fix's failing one.
+ * None at all is a refusal, `UnitGatesMissing`.
+ */
+export const unitGateCommands = (
+  brief: WritingBrief,
+  packGates: ReadonlyArray<ReadonlyArray<string>>
+): ReadonlyArray<ReadonlyArray<string>> => {
+  const listed = [
+    ...(brief.gates ?? packGates),
+    ...(brief.test === undefined ? [] : [brief.test]),
+    ...(brief.kind === "fix" && brief.failing !== undefined ? [brief.failing] : [])
+  ]
+  const seen = new Set<string>()
+  return listed.filter((command) => {
+    const key = command.join("\u0000")
+    if (seen.has(key)) {
+      return false
+    }
+    seen.add(key)
+    return true
+  })
+}
+
+/**
  * The brief's hash: what the work is (ADR 0066 decision 3). Kind, goal or
  * findings, acceptance criteria, owned paths and gates, the test command and
  * the pack the gates may come from. The coder, the limits, `handBack`,
@@ -425,6 +450,31 @@ export const encodeUnitResult = (result: UnitResult): Effect.Effect<string, Sche
   Effect.map(Schema.encodeEffect(UnitResult)(result), (encoded) =>
     JSON.stringify(encoded, undefined, 2)
   )
+
+/** The result in a few lines, for a person at a terminal; `--json` prints the result itself. */
+export const describeUnitResult = (result: UnitResult, resultPath: string): string => {
+  const head = `unit ${result.id} (${result.kind}): ${result.verdict}`
+  const cost = `${result.rounds} round(s), ${result.cost.total} tokens${result.cost.estimated ? " (some estimated)" : ""}`
+  const lines =
+    result.verdict === "accepted"
+      ? [
+          result.commit === undefined
+            ? `${head}, left uncommitted: ${result.changed.join(", ") || "no change"}`
+            : `${head}, commit ${result.commit.slice(0, 12)}`
+        ]
+      : result.verdict === "question"
+        ? [
+            `${head} (${result.question.cause})`,
+            `  ${result.question.asked}`,
+            ...result.question.options.map((option) => `  - ${option}`),
+            ...result.question.evidence
+              .slice(0, 10)
+              .map((line) => `  > ${line.split("\n")[0] ?? ""}`),
+            "  answer with --answer <file> on the same brief"
+          ]
+        : [`${head}: ${result.reason}`]
+  return [...lines, `  ${cost} · base ${result.base.slice(0, 12)}`, `  ${resultPath}`].join("\n")
+}
 
 // ---- Where a unit keeps itself ------------------------------------------------
 
