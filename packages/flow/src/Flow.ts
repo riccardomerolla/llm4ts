@@ -104,7 +104,30 @@ export interface ParallelPlanTasks {
   ) => Effect.Effect<AsideOutcome, FlowError>
 }
 
+/** A task's own chat and where it runs, as `beforeTask` is given them. */
+export interface TaskPreludeTurn {
+  /** One turn in the chat the task's own turn continues. */
+  readonly ask: (prompt: string) => Effect.Effect<string, FlowError>
+  readonly context: FlowContextShape
+  /** False for a task run beside the held coder (ADR 0034), in another worktree. */
+  readonly home: boolean
+}
+
+/** What `beforeTask` leaves for the task's own turn. */
+export interface TaskPrelude {
+  /** Opens the task's prompt. */
+  readonly lead?: string
+  /** Present to replace the task's gates; `undefined` runs none. */
+  readonly lint?: Effect.Effect<ReviewResult, FlowError> | undefined
+}
+
 export interface ImplementPlanOptions {
+  /**
+   * Runs in a task's chat before its own turn (ADR 0067): a story has the
+   * coder write the task's tests there, so the turn that writes the code
+   * starts with them in its context.
+   */
+  readonly beforeTask?: (task: Task, turn: TaskPreludeTurn) => Effect.Effect<TaskPrelude, FlowError>
   readonly store: PlanStoreShape
   readonly planPath: string
   readonly plan: Effect.Effect<Plan, FlowError>
@@ -340,7 +363,7 @@ export const implementPlanFlow = Effect.fn("@llm4ts/flow/Flow.implementPlan")(fu
   const taskBody =
     (ctx: FlowContextShape, over: TaskOverrides) =>
     (task: Task, planSoFar: Plan, attempt: TaskAttempt): Effect.Effect<void, FlowError> => {
-      const lint = "lint" in over ? over.lint : options.lint
+      const planLint = "lint" in over ? over.lint : options.lint
       const onTaskReply = "onTaskReply" in over ? over.onTaskReply : options.onTaskReply
       const system = over.system ?? options.system
       return Effect.gen(function* () {
@@ -362,6 +385,15 @@ export const implementPlanFlow = Effect.fn("@llm4ts/flow/Flow.implementPlan")(fu
         // the top of this function: a task prompt only needs that task's own
         // details. `planSoFar`, threaded through by implementTaskLoop, is the
         // single source of truth for completion progress instead.
+        const prelude: TaskPrelude =
+          options.beforeTask === undefined
+            ? {}
+            : yield* options.beforeTask(task, {
+                ask: (text) => coder.ask(text),
+                context: ctx,
+                home: ctx === context
+              })
+        const lint = "lint" in prelude ? prelude.lint : planLint
         const notes = options.carry === undefined ? undefined : yield* options.carry.read
         const taskStartedAt = yield* Clock.currentTimeMillis
         /** What the task's reply learned goes to the carried notes, whichever turn did the work. */
@@ -381,8 +413,11 @@ export const implementPlanFlow = Effect.fn("@llm4ts/flow/Flow.implementPlan")(fu
               yield* onTaskReply(task, reply, trailerIn(found), taskStartedAt)
             }
           })
-        const taskPrompt =
-          attempt.cutOff === 0 ? plan.taskPrompt(task) : `${cutOffNote}\n\n${plan.taskPrompt(task)}`
+        const ownPrompt =
+          prelude.lead === undefined
+            ? plan.taskPrompt(task)
+            : `${prelude.lead}\n\n${plan.taskPrompt(task)}`
+        const taskPrompt = attempt.cutOff === 0 ? ownPrompt : `${cutOffNote}\n\n${ownPrompt}`
         yield* keepFindings(
           yield* coder.ask(
             options.carry === undefined

@@ -68,6 +68,24 @@ const responder = (
     '    fs.writeFileSync(`notes/${id}.test.ts`, tags.map((tag) => `it("${tag} holds", () => {})`).join("\\n") + "\\n")',
     '    return "Wrote the red tests."',
     "  }",
+    '  if (prompt.includes("Test-first, task") && !prompt.includes("Your tests for this task are written")) {',
+    '    note("task-tests")',
+    '    const id = path.basename(process.cwd()).replace(/^r\\d+-/, "")',
+    "    const tags = prompt.match(/\\[[a-z-]+#\\d+\\]/g) ?? []",
+    '    fs.mkdirSync("notes", { recursive: true })',
+    '    fs.writeFileSync(`notes/${id}.test.ts`, [...new Set(tags)].map((tag) => `it("${tag} holds", () => {})`).join("\\n") + "\\n")',
+    '    return "Wrote the tests of the task."',
+    "  }",
+    '  if (prompt.includes("planning the implementation of ONE story") && prompt.includes("one task at a time")) {',
+    '    note("tasks")',
+    "    return JSON.stringify({",
+    '      epicId: "x",',
+    "      tasks: [",
+    '        { title: "Write the note", description: "Write the note file.\\nSatisfies: 1, 2\\nTests: the note exists and names itself", completed: false },',
+    '        { title: "Tidy the note", description: "Leave the note tidy.\\nTests: none, nothing to check", completed: false }',
+    "      ]",
+    "    })",
+    "  }",
     '  if (prompt.includes("planning the implementation of ONE story")) {',
     '    note("tasks")',
     "    return JSON.stringify({",
@@ -110,8 +128,13 @@ const start = (judge?: string, testFirst = false): Fixture => {
   return fixture
 }
 
-const run = (fixture: Fixture, flags: ReadonlyArray<string>, task: string | undefined = epic) =>
-  runFlow(fixture, "epic-stories", fixture.target, settings(fixture), task, flags)
+const run = (
+  fixture: Fixture,
+  flags: ReadonlyArray<string>,
+  task: string | undefined = epic,
+  more: Record<string, string> = {}
+) =>
+  runFlow(fixture, "epic-stories", fixture.target, { ...settings(fixture), ...more }, task, flags)
 
 const calls = (fixture: Fixture): ReadonlyArray<string> => {
   const path = join(fixture.root, "calls.log")
@@ -253,10 +276,43 @@ describe("epic-stories smoke", () => {
   )
 
   it(
-    "test-first by default: red tests before the tasks, except for a foundation story",
+    "test-first by default: each task writes its tests, then its code; none for a foundation story",
     () => {
       const fixture = start(undefined, true)
       const result = run(fixture, [])
+      assert.strictEqual(result.status, 0, failureReport("task tests", result))
+      assert.include(result.stdout, "2 done, 0 failed, 0 waiting", failureReport("tt", result))
+      const ran = calls(fixture)
+      // No story-level red phase. alpha is a foundation story (ADR 0061): its tasks
+      // write no tests first. beta's first task does, after its tasks are planned
+      // and before its code; its second task says it has nothing to test.
+      assert.strictEqual(count(ran, "red"), 0)
+      assert.strictEqual(count(ran, "task-tests"), 1)
+      const written = ran.indexOf("task-tests")
+      assert.strictEqual(ran[written - 1], "tasks")
+      assert.strictEqual(ran[written + 1], "coder")
+      assert.include(result.stdout, 'task "Write the note" wrote and froze 1 test file(s)')
+      const dir = epicDir(fixture)
+      const branch = `epic/${dir.split("/").pop() ?? ""}`
+      const tests = git(fixture.target, "show", `${branch}:notes/beta.test.ts`)
+      assert.include(tests, "[beta#1]")
+      assert.include(tests, "[beta#2]")
+      assert.include(
+        git(fixture.target, "log", "--format=%s", branch),
+        'beta: tests for "Write the note"'
+      )
+      const red = readFileSync(join(dir, "stories", "beta.red.json"), "utf8")
+      assert.include(red, '"notes/beta.test.ts"')
+      assert.include(red, '"Write the note"')
+    },
+    timeout
+  )
+
+  it(
+    "LLM4TS_TEST_FIRST_PER=story: red tests before the tasks, except for a foundation story",
+    () => {
+      const fixture = start(undefined, true)
+      const result = run(fixture, [], epic, { LLM4TS_TEST_FIRST_PER: "story" })
       assert.strictEqual(result.status, 0, failureReport("test-first", result))
       assert.include(result.stdout, "2 done, 0 failed, 0 waiting", failureReport("tf", result))
       const ran = calls(fixture)

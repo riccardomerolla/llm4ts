@@ -30,9 +30,9 @@ import {
   hardenAfterUnit,
   hardenFeedback,
   parseStoriesFlags,
+  testFirstPolicy,
   testsDebtAfterUnit
 } from "@llm4ts/runner/EpicStoriesDebt"
-import { storiesTestFirst } from "@llm4ts/runner/EpicStoriesRedPhase"
 
 const program = Effect.gen(function* () {
   // The one place this flow reads the process: its flags and its settings.
@@ -54,10 +54,12 @@ const program = Effect.gen(function* () {
           afterUnit: testsDebtAfterUnit
         }
       : // Default: the rubric judge over provides, scope, house-style and tests,
-        // with each story's red tests written before its tasks (ADR 0053).
+        // test-first: each task's coder writes that task's tests, then its code
+        // (ADR 0067); LLM4TS_TEST_FIRST_PER=story writes a story's tests before
+        // its tasks are planned (ADR 0053).
         {
           storyJudge: rubricStoryJudge,
-          ...(flags.testFirst ? { stories: storiesTestFirst(flags.testEvidence) } : {})
+          ...(flags.testFirst ? { stories: testFirstPolicy(flags) } : {})
         }
 
   // The run, in order. Each step is a stage on screen and a span in the trace.

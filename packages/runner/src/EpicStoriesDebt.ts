@@ -19,9 +19,10 @@ import {
   rubricStoryJudge,
   unitStateDirs,
   type EpicStoriesOptions,
-  type EpicRound
+  type EpicRound,
+  type StoriesPolicy
 } from "./EpicStories.ts"
-import { storiesTestFirst } from "./EpicStoriesRedPhase.ts"
+import { storiesTaskTests, storiesTestFirst, type TestBench } from "./EpicStoriesRedPhase.ts"
 
 // ---- The debt ---------------------------------------------------------------
 
@@ -194,6 +195,12 @@ export interface StoriesFlags {
   readonly supervisor: boolean
   /** LLM4TS_TEST_REPORT or LLM4TS_TEST_ONE: per-criterion proof for the red phase. */
   readonly testEvidence: EvidenceSource | undefined
+  /**
+   * `LLM4TS_TEST_FIRST_PER`: `task` has each task write its own tests before
+   * its code (ADR 0067); `story` writes a story's tests before its tasks are
+   * planned (ADR 0053).
+   */
+  readonly testFirstPer: "task" | "story"
   /** Everything else, for the spine's own flags (`--harden` becomes `--refine`). */
   readonly argv: ReadonlyArray<string>
 }
@@ -234,6 +241,7 @@ export const parseStoriesFlags = (
       rescue,
       supervisor,
       testEvidence: evidenceSourceFromEnvironment(environment),
+      testFirstPer: settingValue("LLM4TS_TEST_FIRST_PER", environment),
       argv: harden ? ["--refine", ...rest] : rest
     }
   })
@@ -243,6 +251,12 @@ export const parseStoriesFlags = (
  * hardening; then the rescue. `flows/epic-stories.ts` spells the same choice
  * out in the open; this is it as a value, for a flow that wants it whole.
  */
+/** The test-first policy the flags ask for: tests per task (ADR 0067) or per story (ADR 0053). */
+export const testFirstPolicy = (
+  flags: Pick<StoriesFlags, "testFirstPer" | "testEvidence">
+): ((bench: TestBench) => StoriesPolicy) =>
+  flags.testFirstPer === "story" ? storiesTestFirst(flags.testEvidence) : storiesTaskTests
+
 export const epicStoriesOptions = (flags: StoriesFlags): EpicStoriesOptions => {
   const policy: EpicStoriesOptions = flags.harden
     ? hardenOptions
@@ -254,7 +268,7 @@ export const epicStoriesOptions = (flags: StoriesFlags): EpicStoriesOptions => {
         }
       : {
           storyJudge: rubricStoryJudge,
-          ...(flags.testFirst ? { stories: storiesTestFirst(flags.testEvidence) } : {})
+          ...(flags.testFirst ? { stories: testFirstPolicy(flags) } : {})
         }
   return flags.rescue || flags.supervisor
     ? {

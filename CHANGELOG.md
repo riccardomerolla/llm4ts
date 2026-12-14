@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- epic-stories writes tests task by task (ADR 0067). A story's tasks are
+  planned first; each task's coder then writes that task's tests in one turn
+  and its code in the next, in the same chat. The tests are committed and
+  frozen between the two turns, and the whole suite must pass when the task
+  is done. Before, all of a story's tests were written and frozen before its
+  tasks were planned, and every task was gated on tests that belonged to
+  later tasks.
+- Nothing reviews a task's tests before its code. The story's code review is
+  their first reading: a finding a reviewer or the judge places in one of
+  them releases it for the fix turn that answers it, and it is frozen again
+  afterwards, keeping every `[story#n]` tag it carried.
+- A task whose plan says `Tests: none` writes no tests and runs without the
+  test gate; the other gates still run, and the story's gates still run the
+  whole suite before the review.
+
+### Added
+
+- `LLM4TS_TEST_FIRST_PER` (`task` by default). `story` is the red phase as
+  it was (ADR 0053). A story that already holds story-level red tests
+  finishes that way whatever the setting.
+- `StoriesOptions.taskTests` and `gatesWithoutTests`, and
+  `ImplementPlanOptions.beforeTask`, for a flow of its own.
+
 ## 4.26.0
 
 ### Added

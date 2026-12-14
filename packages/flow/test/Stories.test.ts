@@ -45,6 +45,9 @@ import {
   frozenTestsGate,
   implementStoriesFlow,
   redTestsPath,
+  RedTests,
+  RedTestsVersion,
+  taskTestsOf,
   launchSummary,
   setupRecoveryPrompt,
   perimeterRules,
@@ -3125,6 +3128,264 @@ describe("Stories executor: story-level review (ADR 0044)", () => {
         assert.include(advised[0] ?? "", "story b caches this already")
       })
     )
+  })
+
+  describe("tests written task by task (ADR 0067)", () => {
+    const testFile = "src/features/a/a.test.ts"
+    const tested = StoryPlan.make({
+      epicId: "single",
+      epic: "One story.",
+      stories: [Story.make({ ...story("a"), acceptance: ["one works"] })]
+    })
+    const twoTasks = (item: Story): Plan =>
+      Plan.make({
+        epicId: item.id,
+        tasks: [
+          Task.make({
+            title: "do one",
+            description: "Make one work.\nSatisfies: 1\nTests: one works"
+          }),
+          Task.make({ title: "wire it", description: "Register it.\nTests: none, wiring only" })
+        ]
+      })
+
+    /** A run whose coder's prompts are recorded and whose test-writing turn leaves a test file. */
+    const taskTestsRun = (
+      seat: LlmServiceShape,
+      overrides: Partial<StoriesOptions>,
+      written: ReadonlyArray<string> = [testFile]
+    ) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness()
+        const base = yield* makeContext(harness)
+        const context: FlowContextShape = { ...base, reviewers: [seat] }
+        const told = yield* Ref.make<ReadonlyArray<string>>([])
+        const dirty = yield* Ref.make<ReadonlyArray<string>>([])
+        const restored = yield* Ref.make<ReadonlyArray<string>>([])
+        const turns = yield* Ref.make(0)
+        const coderSeat: LlmServiceShape = {
+          ...coder("done"),
+          executeStreamWithHistory: (messages) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const prompt = messages.at(-1)?.content ?? ""
+                yield* Ref.update(turns, (n) => n + 1)
+                yield* Ref.update(told, (all) => [...all, prompt])
+                if (prompt.includes("Test-first, task")) {
+                  yield* Ref.set(dirty, written)
+                }
+                return Stream.make(LlmChunk.make({ delta: "done", finishReason: "stop" }))
+              })
+            )
+        }
+        const options = yield* makeOptions(harness, tested, context, {
+          reviewers: [lensOf("a")],
+          reviewAt: "story",
+          taskTests: () => true,
+          planTasks: (_seats, item) => Effect.succeed(twoTasks(item)),
+          ...overrides
+        })
+        const scripted: StoriesOptions = {
+          ...options,
+          contextFor: (workDir, contextOptions) =>
+            Effect.map(options.contextFor(workDir, contextOptions), (seats) => ({
+              ...seats,
+              context: {
+                ...seats.context,
+                coder: coderSeat,
+                git: {
+                  ...seats.context.git,
+                  uncommittedFiles: Ref.get(dirty),
+                  restorePaths: (_source, paths) =>
+                    Ref.update(restored, (all) => [...all, ...paths]),
+                  commitAll: (message) =>
+                    Effect.andThen(Ref.set(dirty, []), seats.context.git.commitAll(message))
+                }
+              }
+            }))
+        }
+        return { harness, context, options: scripted, told, restored }
+      })
+
+    it.effect("a task writes its tests, they are frozen, then it writes its code", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const planned: Array<string> = []
+        const untested = yield* Ref.make(0)
+        const { harness, context, options, told } = yield* taskTestsRun(lensSeat({}, prompts), {
+          planTasks: (_seats, item, prompt) =>
+            Effect.sync(() => {
+              planned.push(prompt)
+              return twoTasks(item)
+            }),
+          redPhase: () => Effect.die("the story-level red phase is not run"),
+          gatesWithoutTests: () =>
+            Effect.as(
+              Ref.update(untested, (n) => n + 1),
+              clean
+            )
+        })
+        const events = yield* makeCollectingFlowEvents
+        const report = yield* implementStoriesFlow({ ...context, events }, options)
+        assert.strictEqual(report.stories[0]?.status, "done")
+        // The planner is told the tests follow the tasks.
+        assert.include(planned[0] ?? "", "one task at a time")
+        assert.include(planned[0] ?? "", "`Tests: none`")
+        const asked = yield* Ref.get(told)
+        // Task 1: a turn for its tests, tagged with the criterion it serves, then its code.
+        assert.include(asked[0] ?? "", 'Test-first, task "do one"')
+        assert.include(asked[0] ?? "", "[a#1] one works")
+        assert.include(asked[1] ?? "", "Your tests for this task are written, committed and frozen")
+        assert.include(asked[1] ?? "", `- ${testFile}`)
+        assert.include(asked[1] ?? "", "Make one work.")
+        // Task 2 has nothing to test: no test turn, and the test gate is skipped for it.
+        assert.include(asked[2] ?? "", "nothing a test can check")
+        assert.include(asked[2] ?? "", "Register it.")
+        assert.isFalse(asked.slice(2).some((prompt) => prompt.includes("Test-first, task")))
+        assert.isAbove(yield* Ref.get(untested), 0)
+        const log = yield* Ref.get(harness.log)
+        const commits = log.filter((entry) => entry.startsWith("commit:"))
+        assert.include(commits[0] ?? "", 'a: tests for "do one"')
+        const redFile = yield* options.files.read(redTestsPath(options.stateDir, "a"))
+        assert.include(redFile ?? "", testFile)
+        assert.include(redFile ?? "", '"do one"')
+        const messages = (yield* events.recorded).flatMap((event) =>
+          event._tag === "Info" ? [event.message] : []
+        )
+        assert.isTrue(
+          messages.some((message) => message.includes("wrote and froze 1 test file(s)"))
+        )
+        assert.isTrue(
+          messages.some((message) =>
+            message.includes('task "wire it" has nothing to test; the test gate is skipped')
+          )
+        )
+        // No test names the criterion in the fake checkout: said for the judge, not fatal.
+        assert.isTrue(
+          messages.some((message) =>
+            message.includes("no test written before the code names [a#1]")
+          )
+        )
+      })
+    )
+
+    it.effect("a frozen test changed while a later task writes its own is put back", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const later = "src/features/a/b.test.ts"
+        const { context, options, told, restored } = yield* taskTestsRun(
+          lensSeat({}, prompts),
+          {
+            planTasks: (_seats, item) =>
+              Effect.succeed(
+                Plan.make({
+                  epicId: item.id,
+                  tasks: ["first", "second"].map((title) =>
+                    Task.make({ title, description: `Do ${title}.\nTests: ${title} works` })
+                  )
+                })
+              )
+          },
+          [testFile, later]
+        )
+        // The first task freezes both files it wrote; the second touches them again.
+        yield* implementStoriesFlow(context, options)
+        const asked = yield* Ref.get(told)
+        const second = asked.find((prompt) => prompt.includes('Test-first, task "second"'))
+        assert.include(second ?? "", "Tests written for earlier tasks are frozen")
+        assert.include(second ?? "", `- ${testFile}`)
+        assert.deepStrictEqual(yield* Ref.get(restored), [testFile, later])
+      })
+    )
+
+    it.effect("a task whose tests were written before a cut-off is not asked for them again", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const { context, options, told } = yield* taskTestsRun(lensSeat({}, prompts), {})
+        yield* saveVersioned(
+          options.files,
+          redTestsPath(options.stateDir, "a"),
+          RedTestsVersion,
+          RedTests,
+          RedTests.make({
+            frozen: [testFile],
+            commit: "c1",
+            parked: [],
+            tasks: [{ title: "do one", tests: [testFile] }]
+          })
+        )
+        yield* implementStoriesFlow(context, options)
+        const asked = yield* Ref.get(told)
+        assert.isFalse(asked.some((prompt) => prompt.includes("Test-first, task")))
+        assert.include(asked[0] ?? "", "Your tests for this task are written, committed and frozen")
+      })
+    )
+
+    it.effect(
+      "the review's finding in a test releases it for the fix, then it is frozen again",
+      () =>
+        Effect.gen(function* () {
+          const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+          const inTest = {
+            issues: [
+              { severity: "Critical", title: "the test stubs what it never uses", file: testFile }
+            ],
+            summary: ""
+          }
+          const { context, options, told } = yield* taskTestsRun(
+            lensSeat({ a: [inTest] }, prompts),
+            { reviewRounds: 3 }
+          )
+          const events = yield* makeCollectingFlowEvents
+          const report = yield* implementStoriesFlow({ ...context, events }, options)
+          assert.strictEqual(report.stories[0]?.status, "done")
+          const fix = (yield* Ref.get(told)).find((prompt) =>
+            prompt.includes("They are released for this turn")
+          )
+          assert.include(fix ?? "", `- ${testFile}`)
+          const messages = (yield* events.recorded).flatMap((event) =>
+            event._tag === "Info" ? [event.message] : []
+          )
+          assert.isTrue(messages.some((message) => message.includes("released for this fix")))
+          const redFile = yield* options.files.read(redTestsPath(options.stateDir, "a"))
+          assert.include(redFile ?? "", testFile)
+          assert.notInclude(redFile ?? "", "released")
+          // Still the tests of their task: a resumed story does not write them again.
+          assert.include(redFile ?? "", '"do one"')
+        })
+    )
+
+    it.effect("a story that holds story-level red tests finishes the way it began", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Ref.make<ReadonlyArray<string>>([])
+        const inTest = {
+          issues: [{ severity: "Critical", title: "the test is weak", file: testFile }],
+          summary: ""
+        }
+        const { context, options, told } = yield* taskTestsRun(lensSeat({ a: [inTest] }, prompts), {
+          reviewRounds: 2
+        })
+        yield* saveVersioned(
+          options.files,
+          redTestsPath(options.stateDir, "a"),
+          RedTestsVersion,
+          RedTests,
+          RedTests.make({ frozen: [testFile], commit: "c1", parked: [] })
+        )
+        yield* implementStoriesFlow(context, options)
+        const asked = yield* Ref.get(told)
+        assert.isFalse(asked.some((prompt) => prompt.includes("Test-first, task")))
+        assert.isFalse(asked.some((prompt) => prompt.includes("released for this turn")))
+      })
+    )
+
+    it("reads a task's `Tests:` line", () => {
+      assert.strictEqual(taskTestsOf("Do it.\nSatisfies: 1\nTests: the sum is right"), "some")
+      assert.strictEqual(taskTestsOf("Wire it.\nTests: none, wiring only"), "none")
+      assert.strictEqual(taskTestsOf("Wire it.\n  tests: N/A"), "none")
+      assert.isUndefined(taskTestsOf("Close these gaps without weakening any test."))
+      assert.isUndefined(taskTestsOf("It tests: nothing in particular"))
+    })
   })
 
   it.effect("tuning provided around the executor fills what the options leave unset", () =>

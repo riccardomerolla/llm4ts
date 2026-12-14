@@ -23,7 +23,8 @@ import {
   failed,
   type StorySeats,
   type StoriesOptions,
-  frozenTestsLead
+  frozenTestsLead,
+  releasedTestsNote
 } from "./StoriesModel.ts"
 import { type PlainFileStoreShape } from "./Persistence.ts"
 import { makeChat } from "./Chat.ts"
@@ -77,6 +78,17 @@ export interface StoryReviewDeps {
   readonly triage: GateTriageOptions
   /** The red tests frozen by test-first (ADR 0053), as they stand at each verdict. */
   readonly redTests: Effect.Effect<RedTests | undefined>
+  /**
+   * Tests written task by task (ADR 0067) get their first reading here: a
+   * finding placed in one releases it for the fix turn, and it is frozen
+   * again after it. Absent, or for story-level red tests, nothing is released.
+   */
+  readonly reviewRelease?: {
+    readonly release: (
+      issues: ReadonlyArray<ReviewIssue>
+    ) => Effect.Effect<ReadonlyArray<string>, FlowError>
+    readonly refreeze: Effect.Effect<void, FlowError>
+  }
   /** The epic's supervisor (ADR 0063), when the caller provided one. */
   readonly supervisor: StorySupervisorShape | undefined
   readonly reviewRounds: number
@@ -132,6 +144,7 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
     gates,
     triage,
     redTests,
+    reviewRelease,
     supervisor,
     reviewRounds,
     judgeRounds,
@@ -178,13 +191,15 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
       // What the coder claimed and could not show travels with the subject
       // (ADR 0027 decision 6): the judge weighs the code knowing the
       // story's own account of its testing is not evidence.
+      const held = yield* redTests
       const subject = [
         // A re-check is held to what it found before (ADR 0061): the judge
         // closes its own findings instead of scoring the story afresh.
         ...judgeRecheckLead(prior),
         // No fix can change the red tests: the story is not judged on how
         // they are written.
-        ...frozenTestsLead(stillFrozen(yield* redTests)),
+        // Tests written task by task were read by nobody yet (ADR 0067): the judge reads them too.
+        ...(held?.tasks === undefined ? frozenTestsLead(stillFrozen(held)) : []),
         ...(evidenceNotes.length === 0
           ? []
           : [
@@ -490,8 +505,24 @@ export const reviewStoryBranch = Effect.fnUntraced(function* (
             }
             // A BLOCKED_ON from the fix turn stops the story like a task's would.
             const open = yield* Ref.get(lastStanding)
-            yield* fixTurn(`${storyFixPrompt(prompt, open)}${yield* stalledAdvice(open)}`)
+            const released =
+              reviewRelease === undefined || open === undefined
+                ? []
+                : yield* reviewRelease.release(open.issues)
+            if (released.length > 0) {
+              yield* lane.publish(
+                Info.make({
+                  message: `story ${story.id}: the review placed findings in ${released.length} test(s) written before the code; released for this fix: ${released.join(", ")}`
+                })
+              )
+            }
+            yield* fixTurn(
+              `${storyFixPrompt(prompt, open)}${releasedTestsNote(released)}${yield* stalledAdvice(open)}`
+            )
             yield* git.commitAll(`${story.id}: story review fixes`)
+            if (released.length > 0 && reviewRelease !== undefined) {
+              yield* reviewRelease.refreeze
+            }
             return ""
           }),
         onRound: (round, standing, settled) =>

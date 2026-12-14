@@ -2,6 +2,9 @@
 
 Status: Accepted · Date: 2026-11-19 · Extends ADR 0042, ADR 0044, ADR 0045
 
+Amended by ADR 0067: epic-stories now writes tests task by task by default.
+What this ADR describes is `LLM4TS_TEST_FIRST_PER=story`.
+
 ## Context
 
 A user running epic-stories (plan with `--plan-only`, then run) saw two

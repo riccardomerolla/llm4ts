@@ -149,6 +149,7 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
         rescue: true,
         supervisor: true,
         testEvidence: undefined,
+        testFirstPer: "task" as const,
         argv: ["--epic", "e"]
       })
       assert.isTrue((yield* parseStoriesFlags([], { LLM4TS_DEFER_TESTS: "1" })).deferTests)
@@ -165,6 +166,7 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
         rescue: true,
         supervisor: true,
         testEvidence: undefined,
+        testFirstPer: "task" as const,
         argv: ["--refine", "--epic", "e"]
       })
     })
@@ -185,6 +187,7 @@ describe("epic-stories --defer-tests and --harden flags (ADR 0045)", () => {
       rescue: false,
       supervisor: false,
       testEvidence: undefined,
+      testFirstPer: "task" as const,
       argv: []
     }
     const plain = epicStoriesOptions({ deferTests: false, harden: false, ...off })
@@ -235,10 +238,10 @@ describe("epic-stories test-first (ADR 0053)", () => {
     })
   )
 
-  it("adds the red phase to the plain policy only", () => {
+  it("adds test-first to the plain policy only: per task, or per story when asked", () => {
     const memory = Effect.runSync(makeMemoryPlainFileStore())
     const { unit } = Effect.runSync(unitWith(memory.store))
-    const on = epicStoriesOptions({
+    const flags = {
       deferTests: false,
       harden: false,
       testFirst: true,
@@ -246,10 +249,26 @@ describe("epic-stories test-first (ADR 0053)", () => {
       supervisor: false,
       testEvidence: undefined,
       argv: []
-    })
+    }
+    const on = epicStoriesOptions({ ...flags, testFirstPer: "task" })
     assert.strictEqual(on.storyJudge, rubricStoryJudge)
-    assert.isDefined(on.stories?.(unit).redPhase)
+    // Each task writes its own tests (ADR 0067): no story-level red phase.
+    assert.isDefined(on.stories?.(unit).taskTests)
+    assert.isUndefined(on.stories?.(unit).redPhase)
+    const perStory = epicStoriesOptions({ ...flags, testFirstPer: "story" })
+    assert.isDefined(perStory.stories?.(unit).redPhase)
+    assert.isUndefined(perStory.stories?.(unit).taskTests)
   })
+
+  it.effect("LLM4TS_TEST_FIRST_PER chooses where the tests are written; task by default", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* parseStoriesFlags([], {})).testFirstPer, "task")
+      assert.strictEqual(
+        (yield* parseStoriesFlags([], { LLM4TS_TEST_FIRST_PER: "story" })).testFirstPer,
+        "story"
+      )
+    })
+  )
 })
 
 describe("epic-stories rescue (ADR 0054)", () => {
@@ -270,6 +289,7 @@ describe("epic-stories rescue (ADR 0054)", () => {
       rescue: true,
       supervisor: false,
       testEvidence: undefined,
+      testFirstPer: "task" as const,
       argv: []
     }
     for (const [deferTests, harden] of [

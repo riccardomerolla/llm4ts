@@ -8,7 +8,12 @@ import * as Effect from "effect/Effect"
 import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import * as Option from "effect/Option"
-import { releaseFrozenTests, stillFrozen } from "./StoryRedTests.ts"
+import {
+  refreezeAfterFix,
+  releaseForFindings,
+  releaseFrozenTests,
+  stillFrozen
+} from "./StoryRedTests.ts"
 import { loadVersioned, makePlanStore, saveVersioned } from "./Persistence.ts"
 import { Info } from "./FlowEvents.ts"
 import {
@@ -116,6 +121,10 @@ export {
   storyTaskPlanInstructions,
   rescuePrompt,
   redTestsNote,
+  taskTestsNote,
+  taskTestsOf,
+  taskRedPrompt,
+  taskGreenLead,
   judgeRecheckLead,
   defaultPlanTasks,
   planWithinPerimeter,
@@ -349,6 +358,14 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
     yield* catchUp(story, git)
     yield* repairPerimeter
 
+    const reviewReleaseDeps = {
+      files,
+      stateDir: options.stateDir,
+      story,
+      worktree: state.worktree,
+      redTests,
+      checkpoint: git.checkpoint
+    }
     // The story review with its judge, or the judge loop, and the rescue.
     const reviewed = yield* reviewStoryBranch({
       ...run,
@@ -359,6 +376,10 @@ export const implementStoriesFlow = Effect.fn("@llm4ts/flow/Stories.implement")(
       gates,
       triage,
       redTests: Ref.get(redTests),
+      reviewRelease: {
+        release: (issues) => releaseForFindings(reviewReleaseDeps, issues),
+        refreeze: refreezeAfterFix(reviewReleaseDeps)
+      },
       supervisor,
       reviewRounds,
       judgeRounds,

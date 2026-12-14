@@ -438,14 +438,21 @@ pnpm --filter @llm4ts/flows epic-stories -- \
   `judge` and `coder`, away from the story's coder, and the next verdict
   avoids it; a judge-only executor never writes. `--no-rescue` (or
   `LLM4TS_RESCUE=off`) fails the story at once.
-- Test-first is the default (ADR 0053). Before a story's tasks are planned,
-  its coder writes tests for each acceptance criterion, tagged `[story#n]`.
-  A reviewer reads them, and the test gate must fail. The tests are then
-  committed and frozen, and the tasks write the code that makes them pass.
-  `LLM4TS_TEST_REPORT` or `LLM4TS_TEST_ONE` proves each criterion red rather
-  than the whole suite. `--no-test-first` (or `LLM4TS_TEST_FIRST=off`) plans
-  tasks straight from the story, as before 4.10; `--defer-tests` and
-  `--harden` turn it off too.
+- Test-first is the default, task by task (ADR 0067). A story's tasks are
+  planned first. Each task's coder then writes the tests for that task in
+  one turn and its code in the next, in the same chat: the tests are
+  committed and frozen between the two, and the whole suite must pass when
+  the task is done. A test that checks an acceptance criterion carries its
+  tag, `[story#n]`. Nothing reviews the tests before the code: the story's
+  review reads them with it, and a finding it places in a test releases
+  that test for the fix. A task whose plan says `Tests: none` writes none
+  and runs without the test gate.
+  `LLM4TS_TEST_FIRST_PER=story` is the red phase as it was (ADR 0053): all
+  of a story's tests written, reviewed and frozen before its tasks are
+  planned, with `LLM4TS_TEST_REPORT` or `LLM4TS_TEST_ONE` proving each
+  criterion red. `--no-test-first` (or `LLM4TS_TEST_FIRST=off`) plans tasks
+  straight from the story, as before 4.10; `--defer-tests` and `--harden`
+  turn it off too.
 - `LLM4TS_REASONER` (default `claude`, or `gemini`) splits, reviews every
   task and judges every story; `LLM4TS_CODER` (default `pi`) implements.
   `LLM4TS_REASONING_MODEL` / `LLM4TS_CODER_MODEL` pick their models (pi

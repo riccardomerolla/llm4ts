@@ -395,6 +395,13 @@ export const settings = {
     fallback: fallback.value(true, "on"),
     doc: "epic-stories writes each story's tests first and proves them red before its tasks are planned; off (or --no-test-first) plans tasks straight from the story."
   }),
+  LLM4TS_TEST_FIRST_PER: setting({
+    group: "review",
+    scope: "project",
+    value: Value.oneOf(["task", "story"]),
+    fallback: fallback.value("task", "task"),
+    doc: "Where epic-stories writes tests first: task plans a story's tasks, then each task's coder writes that task's tests in one turn and its code in the next, the tests frozen in between and read by the story's code review; a task that says `Tests: none` runs without the test gate. story is the red phase of ADR 0053: all of a story's tests written, reviewed and frozen before its tasks are planned."
+  }),
   LLM4TS_STALL_REPEATS: setting({
     group: "review",
     scope: "project",

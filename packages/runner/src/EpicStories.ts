@@ -116,6 +116,7 @@ import {
   slowTurnOption,
   stallOptions,
   testGateCommand,
+  withoutTestGate,
   type EpicGateCommands
 } from "./EpicStoriesGates.ts"
 import { judgeStory } from "./EpicStoriesJudge.ts"
@@ -492,6 +493,7 @@ export type StoriesPolicy = Partial<
   Pick<
     StoriesOptions,
     | "redPhase"
+    | "taskTests"
     | "planTasks"
     | "reviewers"
     | "maxRounds"
@@ -1108,6 +1110,12 @@ const unitRunner = Effect.fnUntraced(function* (
       : inAppDir(appDir, gatesIn(processes, events, [testCommand], settings.gateRun))
   }
   const testGate = testGateOf(commands)
+  // For a task that says it has nothing to test (ADR 0067): every gate but the test command.
+  const untested = withoutTestGate(commands).commands
+  const gatesWithoutTests =
+    untested.length === commands.length
+      ? undefined
+      : inAppDir(appDir, gatesIn(processes, events, untested, settings.gateRun))
   // A policy that deferred the test gate still gets it, to run once on its own terms.
   const unitTestGate = testGateOf(resolvedGates.commands)
   const unitContext = (work: {
@@ -1196,7 +1204,10 @@ const unitRunner = Effect.fnUntraced(function* (
           },
           // Gates with a memory (ADR 0027): a story is charged only with
           // the failing lines it added to the epic head it started from.
-          checks: { gateCommands: commands },
+          checks: {
+            gateCommands: commands,
+            ...(gatesWithoutTests === undefined ? {} : { gatesWithoutTests })
+          },
           // With a roster, the judge and the verifier are leased per story,
           // away from the executor coding it (ADR 0019).
           judgment: options.rescue === true ? { rescue: true } : {},

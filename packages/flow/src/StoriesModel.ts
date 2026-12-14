@@ -107,6 +107,14 @@ export class RedTests extends Schema.Class<RedTests>("RedTests")({
    */
   released: Schema.optionalKey(
     Schema.Array(Schema.Struct({ path: Schema.String, tags: Schema.Array(Schema.String) }))
+  ),
+  /**
+   * Present when the tests were written task by task (ADR 0067): each task
+   * whose tests are written, with the files it wrote. A task named here is
+   * not asked for its tests again.
+   */
+  tasks: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ title: Schema.String, tests: Schema.Array(Schema.String) }))
   )
 }) {}
 
@@ -558,6 +566,119 @@ export const frozenTestsLead = (frozen: ReadonlyArray<string>): ReadonlyArray<st
         ""
       ]
 
+// ---- Tests written task by task (ADR 0067) ------------------------------------
+
+/**
+ * What a task's `Tests:` line says: `none` when the task has nothing to
+ * test, `some` when it names what its tests check, undefined when the task
+ * has no such line (a revision, a supervisor's task, a plan older than this).
+ */
+export const taskTestsOf = (description: string): "none" | "some" | undefined => {
+  const match = /^\s*Tests:\s*(\S[^\n]*)$/imu.exec(description)
+  if (match === null) {
+    return undefined
+  }
+  return /^(none|n\/a|nothing)\b/iu.test((match[1] ?? "").trim()) ? "none" : "some"
+}
+
+/** What the task planner is told when each task writes its own tests first. */
+export const taskTestsNote = (story: Story): ReadonlyArray<string> => [
+  "",
+  "This story is implemented test-first, one task at a time: before a task's code is written,",
+  "its coder writes the tests for that task alone, sees them fail, then makes them pass.",
+  "So plan each task as one behaviour that a test can check on its own, in the order the",
+  "tests can be made green. End every task's description with a `Tests:` line saying, in a",
+  "few words, what its tests will check. A task with nothing a test can check (wiring,",
+  "configuration, a build file, a migration, documentation) says `Tests: none` and why; keep",
+  "those few. Never plan a task that only writes tests.",
+  ...(story.acceptance.length === 0
+    ? []
+    : ["Every acceptance criterion must be checked by the tests of the task that `Satisfies` it."])
+]
+
+/** The turn that writes one task's tests, before its code. */
+export const taskRedPrompt = (
+  story: Story,
+  task: { readonly title: string; readonly description: string },
+  tags: ReadonlyArray<{ readonly tag: string; readonly outcome: string }>,
+  frozen: ReadonlyArray<string>
+): string =>
+  [
+    `Test-first, task "${task.title}". In THIS turn write ONLY the tests for this task — no`,
+    "production code yet; your next turn writes it.",
+    "",
+    task.description.trim(),
+    "",
+    "Write the smallest set of tests that fails now and passes once this task is done. Assert",
+    "the observable behaviour by calling the code directly: no reflection, no stub you do not",
+    "use, no check of the test framework, the file system or the source text. Importing a",
+    "module this task will create is fine. Put them in the story's owned test paths, beside",
+    "the code they cover, in the repository's test style.",
+    ...(tags.length === 0
+      ? []
+      : [
+          "",
+          "This task serves these acceptance criteria. Put the tag in the NAME of each test that",
+          `checks one, for example it("${tags[0]?.tag ?? ""} …", …):`,
+          ...tags.map((entry) => `${entry.tag} ${entry.outcome}`)
+        ]),
+    ...(frozen.length === 0
+      ? []
+      : [
+          "",
+          "Tests written for earlier tasks are frozen. Do not change, skip or delete them; add",
+          "your tests to a new file, or to a file not in this list:",
+          bullets(frozen)
+        ]),
+    "",
+    "Do not commit. Run nothing but the tests you wrote. Then stop: once this turn ends your",
+    "tests are frozen and you make them pass by writing production code."
+  ].join("\n")
+
+/** What opens the turn that writes a task's code, once its tests are written. */
+export const taskGreenLead = (
+  written: ReadonlyArray<string>,
+  frozen: ReadonlyArray<string>
+): string => {
+  const earlier = frozen.filter((path) => !written.includes(path))
+  return [
+    ...(written.length === 0
+      ? ["You wrote no test for this task. Write the production code, with its tests."]
+      : [
+          "Your tests for this task are written, committed and frozen:",
+          bullets(written),
+          "Now write the production code that makes them pass. Do not change these tests: if one",
+          "is wrong, say so in your reply and make the others pass."
+        ]),
+    ...(earlier.length === 0
+      ? []
+      : ["These tests of earlier tasks are frozen too and must stay green:", bullets(earlier)]),
+    "When you finish, the whole test suite must pass."
+  ].join("\n")
+}
+
+/** What a review's fix turn is told about the tests its findings released. */
+export const releasedTestsNote = (released: ReadonlyArray<string>): string =>
+  released.length === 0
+    ? ""
+    : [
+        "",
+        "",
+        "The findings above name these tests, which were frozen. They are released for this turn:",
+        bullets(released),
+        "Fix what the findings say is wrong in them. Keep every `[story#n]` tag a test name",
+        "carries: a rewrite may change how an outcome is checked, never stop checking it. Every",
+        "other frozen test stays as it is."
+      ].join("\n")
+
+/** What a task run beside the held coder is told: it writes its tests and code in one turn. */
+export const taskTestsAsideLead =
+  "Test-first: write this task's tests before its code, see them fail, then make them pass. Do not change a test another task wrote."
+
+/** What a task with nothing to test is told. */
+export const taskNoTestsLead =
+  "This task declared it has nothing a test can check, so the test gate is not run for it; the other gates are. Do not change any test."
+
 /** The coder plans its own tasks from the story — the orchestrator split the epic, not the story. */
 export const defaultPlanTasks = (
   seats: StorySeats,
@@ -838,6 +959,19 @@ export interface StoriesOptions {
     system: string,
     events: FlowEventsShape
   ) => Effect.Effect<RedPhase, FlowError>
+  /**
+   * Test-first, task by task (ADR 0067): for a story this answers true for,
+   * each planned task's coder writes that task's tests in one turn and its
+   * code in the next. The tests are frozen when the first turn ends and read
+   * by the story's code review, not before. It replaces `redPhase` for that
+   * story; one that already holds story-level red tests finishes that way.
+   */
+  readonly taskTests?: (story: Story) => boolean
+  /**
+   * The gates less the test command, for a task whose plan says it has
+   * nothing to test (ADR 0067). Absent, such a task runs every gate.
+   */
+  readonly gatesWithoutTests?: StoriesOptions["gates"]
   /** How a story's task plan is produced. Default: the story's own coder plans it. */
   readonly planTasks?: (
     seats: StorySeats,
@@ -944,7 +1078,7 @@ export type StoryWorkspaceOptions = Pick<
 /** What a change must pass, in a worktree and on the epic after a merge. */
 export type StoryCheckOptions = Pick<
   StoriesOptions,
-  "gateCommands" | "testGate" | "oracleRules" | "mergeRevisions"
+  "gateCommands" | "testGate" | "gatesWithoutTests" | "oracleRules" | "mergeRevisions"
 > & {
   /** Left out when the gates are provided as the `StoryGateRunner` service. */
   readonly gates?: StoriesOptions["gates"]
@@ -973,6 +1107,7 @@ export type StoryJudgmentOptions = Pick<
 export type StoryTaskOptions = Pick<
   StoriesOptions,
   | "redPhase"
+  | "taskTests"
   | "planTasks"
   | "taskConcurrency"
   | "contextChars"

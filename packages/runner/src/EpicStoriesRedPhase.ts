@@ -355,3 +355,19 @@ export const storiesTestFirst =
   }
 
 const noRedPhase: RedPhase = { frozen: [], parked: [] }
+
+/**
+ * Whether a story's tasks write their own tests first (ADR 0067): its plan
+ * does not excuse it from tests, and its job is not to rewrite existing ones.
+ */
+export const needsTaskTests = (story: Story): boolean =>
+  testsExcuseOf(story) === undefined && !story.testsChange
+
+/**
+ * epic-stories' test-first policy since ADR 0067: a story's tasks are
+ * planned first, and each task's coder writes that task's tests, then its
+ * code. `storiesTestFirst` is the policy it replaced, one red phase per story.
+ */
+export const storiesTaskTests = (_bench: TestBench): StoriesPolicy => ({
+  taskTests: needsTaskTests
+})

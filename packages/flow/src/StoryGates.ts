@@ -35,7 +35,10 @@ export interface StoryGatesDeps {
   /** The story's worktree. */
   readonly state: Pick<StoryState, "worktree">
   readonly git: GitToolShape
-  readonly options: Pick<StoriesOptions, "gates" | "oracleRules" | "stateDir" | "testGate">
+  readonly options: Pick<
+    StoriesOptions,
+    "gates" | "gatesWithoutTests" | "oracleRules" | "stateDir" | "testGate"
+  >
   readonly files: PlainFileStoreShape
   readonly epicBranch: string
   readonly workspace: StoryWorkspace
@@ -100,10 +103,16 @@ export const makeStoryGates = Effect.fnUntraced(function* (deps: StoryGatesDeps)
     workDir: string,
     where: GitToolShape,
     logDir: string,
-    task?: { readonly owns: ReadonlyArray<string>; readonly from: string }
+    task?: { readonly owns: ReadonlyArray<string>; readonly from: string },
+    /** False for a task with nothing to test (ADR 0067): the gates less the test command. */
+    withTests = true
   ): Effect.Effect<ReviewResult, FlowError> =>
     changeGates({
-      target: options.gates(workDir, laneOf(story), { files, dir: logDir }),
+      target: (withTests ? options.gates : (options.gatesWithoutTests ?? options.gates))(
+        workDir,
+        laneOf(story),
+        { files, dir: logDir }
+      ),
       perimeter: Effect.map(perimeterNow(story, where), (changed) =>
         perimeterGate([...changed.sharedReadOnly, ...changed.outside], story)
       ),

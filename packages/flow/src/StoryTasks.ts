@@ -25,6 +25,7 @@ import {
   gateRules,
   startingCodeOf,
   redTestsNote,
+  taskTestsNote,
   defaultPlanTasks,
   planWithinPerimeter,
   watchForBlockedOn,
@@ -38,6 +39,7 @@ import {
   type StoriesOptions
 } from "./StoriesModel.ts"
 import { type GitToolShape } from "./GitTool.ts"
+import { makeTaskTests } from "./StoryTaskTests.ts"
 import { fabricatedStatusIssues, unverifiedClaims } from "./Evidence.ts"
 import { storyGateLogDir } from "./Gates.ts"
 
@@ -65,7 +67,8 @@ export interface AsideTaskDeps {
     workDir: string,
     where: GitToolShape,
     logDir: string,
-    task?: { readonly owns: ReadonlyArray<string>; readonly from: string }
+    task?: { readonly owns: ReadonlyArray<string>; readonly from: string },
+    withTests?: boolean
   ) => Effect.Effect<ReviewResult, FlowError>
   readonly rootsOf: (workDir: string) => ReadonlyArray<string>
   readonly storyBaseline: GateTriageOptions["baseline"]
@@ -412,9 +415,38 @@ export const runStoryTasks = Effect.fnUntraced(function* (deps: StoryTasksDeps) 
       )
     })
 
-  // Test-first (ADR 0042): the red tests before any task is planned, once.
+  // Test-first, task by task (ADR 0067): the tests follow the tasks. A story
+  // that already holds story-level red tests finishes the way it began.
+  const heldAtStart = yield* Ref.get(redTests)
+  const perTask =
+    options.taskTests?.(story) === true &&
+    (heldAtStart === undefined || heldAtStart.tasks !== undefined)
+  const taskTests = perTask
+    ? makeTaskTests({
+        story,
+        options,
+        worktree: state.worktree,
+        git,
+        lane,
+        files,
+        redTests,
+        gatesWithoutTests:
+          options.gatesWithoutTests === undefined
+            ? undefined
+            : gatesAt(
+                state.worktree,
+                git,
+                storyGateLogDir(options.stateDir, story.id),
+                undefined,
+                false
+              ),
+        appendFindings
+      })
+    : undefined
+  // Test-first per story (ADR 0042): the red tests before any task is planned, once.
   // A story whose task plan exists already ran it, or predates it.
   if (
+    !perTask &&
     options.redPhase !== undefined &&
     (yield* Ref.get(redTests)) === undefined &&
     (yield* files.read(planPath(story))) === undefined
@@ -481,11 +513,12 @@ export const runStoryTasks = Effect.fnUntraced(function* (deps: StoryTasksDeps) 
       plan,
       story,
       (text) => stage(lane, `story ${story.id}: plan tasks`, planTasks(watchedSeats, story, text)),
-      [prompt, ...redTestsNote(frozenTests)].join("\n"),
+      [prompt, ...(perTask ? taskTestsNote(story) : redTestsNote(frozenTests))].join("\n"),
       lane
     ),
     system: taskSystem,
     chatPerTask: true,
+    ...(taskTests === undefined ? {} : { beforeTask: taskTests.beforeTask }),
     ...(taskConcurrency > 1 ? { parallel: { concurrency: taskConcurrency, aside: runAside } } : {}),
     carry: {
       read: files.read(notesPath(story)),
@@ -552,6 +585,9 @@ export const runStoryTasks = Effect.fnUntraced(function* (deps: StoryTasksDeps) 
     )
   }
   yield* guarded(implementTasks, implementTasks)
+  if (taskTests !== undefined) {
+    yield* taskTests.noteUncovered
+  }
   // Tests released for a rewrite (ADR 0064) are frozen again now that the
   // tasks that could rewrite them are done; one that stopped naming a
   // criterion it named before fails the story.
