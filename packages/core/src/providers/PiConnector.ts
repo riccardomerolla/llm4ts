@@ -115,7 +115,16 @@ export const piExtraArgs = (config: CliConnectorConfig): ReadonlyArray<string> =
   ...sortedFlagArgs(config.flags)
 ]
 
-export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> => {
+/**
+ * Parses one JSONL event from the pi-agent protocol (`--mode json`), shared by
+ * `pi` and `omp`. Error/abort conditions are emitted in `metadata[errorKey]`
+ * so the connector stream can classify and fail them.
+ */
+export const parsePiAgentStreamLine = (
+  line: string,
+  label: string,
+  errorKey: string
+): ReadonlyArray<LlmChunk> => {
   const json = parseJsonLine(line)
   if (json === undefined) {
     return []
@@ -162,17 +171,18 @@ export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> => {
       const message = jsonField(json, "message")
       // An aborted turn (a signal, a steer) is not a reply either.
       if (jsonStringField(message, "stopReason") === "aborted") {
-        return [LlmChunk.make({ delta: "", metadata: { piError: "pi aborted the turn" } })]
+        return [LlmChunk.make({ delta: "", metadata: { [errorKey]: `${label} aborted the turn` } })]
       }
-      // pi reports a provider refusal (a usage limit, an auth failure) as an
-      // assistant message that stopped with an error and exits 0; without
+      // Reports a provider refusal (a usage limit, an auth failure) as an
+      // assistant message that stopped with an error and may exit 0; without
       // this it reads as an empty, successful reply.
       if (jsonStringField(message, "stopReason") === "error") {
         return [
           LlmChunk.make({
             delta: "",
             metadata: {
-              piError: jsonStringField(message, "errorMessage") ?? "pi stopped with an error"
+              [errorKey]:
+                jsonStringField(message, "errorMessage") ?? `${label} stopped with an error`
             }
           })
         ]
@@ -206,7 +216,7 @@ export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> => {
             LlmChunk.make({
               delta: "",
               metadata: {
-                piError: jsonStringField(json, "finalError") ?? "pi retry failed"
+                [errorKey]: jsonStringField(json, "finalError") ?? `${label} retry failed`
               }
             })
           ]
@@ -220,7 +230,7 @@ export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> => {
         LlmChunk.make({
           delta: "",
           metadata: {
-            piError: jsonStringField(json, "error") ?? "pi extension error"
+            [errorKey]: jsonStringField(json, "error") ?? `${label} extension error`
           }
         })
       ]
@@ -228,6 +238,9 @@ export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> => {
       return []
   }
 }
+
+export const parsePiStreamLine = (line: string): ReadonlyArray<LlmChunk> =>
+  parsePiAgentStreamLine(line, "pi", "piError")
 
 export const makePiConnector = (
   config: CliConnectorConfig,

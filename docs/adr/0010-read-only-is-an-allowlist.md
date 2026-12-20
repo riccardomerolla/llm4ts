@@ -133,3 +133,16 @@ The coder preset loses `mode: accept-edits`: under it a headless agy denies
 every shell command, since nobody can approve it, and ends the turn
 `SUCCESS` with an empty reply. The connector now fails such a turn, typed,
 naming what was denied.
+
+### Amendment (2026-12-20): Omp is enforced via `--no-tools --tools read,grep,glob`
+
+Checked on omp 19.8.4 against both `--mode rpc` (`dumpTools`) and the wire
+HTTP `tools` payload sent on `-p --mode json`: default mode advertises 11
+tools (`read`, `bash`, `edit`, `eval`, `glob`, `grep`, `task`, `wait`, `todo`,
+`web_search`, `write`); `--no-tools` alone advertises `[]` and loads no MCP,
+LSP, extensions, custom tools, or memory; `--no-tools --tools read,grep,glob`
+advertises only `["read", "grep", "glob"]`. Because write, shell, eval, MCP,
+and extension tools are absent from the advertised tool surface, Omp's
+read-only grade is `enforced`. Explicit `flags.tools` wins on a `readOnly`
+seat (still paired with `--no-tools`), while `noTools` drops any `tools` flag
+so toolless seats remain strictly toolless.

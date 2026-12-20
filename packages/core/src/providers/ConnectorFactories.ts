@@ -45,6 +45,7 @@ import { makeMlxLmProvider } from "./MlxLmProvider.ts"
 import { makeMockProvider } from "./MockProvider.ts"
 import { makeOllamaProvider } from "./OllamaProvider.ts"
 import { makeOpenAIProvider } from "./OpenAIProvider.ts"
+import { makeOmpConnector } from "./OmpConnector.ts"
 import { makeOpenCodeCliConnector } from "./OpenCodeCliConnector.ts"
 import { makePiConnector } from "./PiConnector.ts"
 
@@ -112,6 +113,7 @@ const builders: {
   Codex: (config, { process, temporaryFiles }) =>
     makeCodexConnector(config, process, temporaryFiles),
   Pi: (config, { process }) => makePiConnector(config, process),
+  Omp: (config, { process }) => makeOmpConnector(config, process),
   AntigravityCli: (config, { process }) => makeAntigravityConnector(config, process),
   Grok: (config, { process }) => makeGrokCliConnector(config, process),
   Cursor: (config, { process }) => makeCursorConnector(config, process),

@@ -10,7 +10,7 @@ connector. Runtime availability and authentication are reported separately by
 | LM Studio, Ollama, Mock       | API  |       yes |               yes |             yes |                no |        no |       no |       no |  enforced | ignored                                    | ignored           |
 | mlx-lm                        | API  |       yes |               yes |             yes |                no |        no |       no |       no |  enforced | ignored                                    | ignored           |
 | Claude CLI                    | CLI  |       yes |               yes |             yes |               yes |       yes |      yes |      yes |  enforced | mapped                                     | enforced          |
-| Codex, Pi CLI                 | CLI  |       yes |               yes |             yes |               yes |        no |       no |       no |  enforced | mapped                                     | partial           |
+| Codex, Pi, Omp CLI            | CLI  |       yes |               yes |             yes |               yes |        no |       no |       no |  enforced | mapped                                     | partial           |
 | Gemini CLI                    | CLI  |       yes |               yes |             yes |               yes |        no |       no |       no |  enforced | ignored                                    | partial           |
 | Antigravity CLI               | CLI  |       yes |               yes |             yes |               yes |        no |       no |       no |  advisory | ignored                                    | ignored           |
 | OpenCode, Grok CLI            | CLI  |       yes |               yes |             yes |                no |        no |       no |       no |  advisory | ignored                                    | ignored           |
@@ -20,7 +20,7 @@ The OpenCode HTTP compatibility provider exists as a direct API adapter, but the
 stable `opencode` registry identifier deliberately resolves to the CLI connector
 to match the reference release.
 
-Prompt transport is provider-specific. Claude, Codex, Pi, Gemini, and
+Prompt transport is provider-specific. Claude, Codex, Pi, Omp, Gemini, and
 Antigravity execution use stdin. OpenCode, Grok, and Cursor retain positional
 prompts because their source-compatible headless commands require them. Secrets remain
 in environment variables or HTTP headers and are never rendered into argv.
@@ -46,7 +46,10 @@ connector's `readOnly` mapping restricts its harness (ADR 0010):
   `--tools read --no-mcp` is its documented tool-name allowlist with the MCP
   tools kept out of it, taken only on `piReadOnlyFloor` (1.0.4, the release
   that added `--no-mcp`) or newer and refused, typed, before the first turn on
-  anything older. Gemini read-only runs
+  anything older. Omp's `--no-tools --tools read,grep,glob` (observed on omp
+  19.8.4 via RPC `dumpTools` and wire HTTP `tools`) removes every write, shell,
+  eval, MCP, LSP, extension, custom, and memory tool from the advertised
+  surface, and `--no-tools` alone exposes `[]`. Gemini read-only runs
   headless in `--approval-mode default`: Gemini's own write policy denies the
   shell, `write_file`, `replace`, `activate_skill` and `web_fetch` when
   non-interactive, unmatched tools default to deny, and the file tools refuse
@@ -93,6 +96,7 @@ its harness's default until a roster entry sets one.
 | Claude CLI    | `--effort low\|medium\|high\|max`                        |
 | Codex         | `-c model_reasoning_effort="low\|medium\|high\|xhigh"`   |
 | Pi            | `--thinking low\|medium\|high\|xhigh`                    |
+| Omp           | `--thinking low\|medium\|high\|max`                      |
 | Anthropic API | `output_config.effort` (`low\|medium\|high\|max`)        |
 | OpenAI API    | `reasoning_effort` (`low\|medium\|high\|xhigh`)          |
 | every other   | ignored; the request publishes `CapabilityUnenforceable` |
@@ -121,7 +125,10 @@ extensions, instruction files — out of a headless run (ADR 0029):
   `.codex/config.toml` is skipped unless the user trusted that path, and
   `-c project_doc_max_bytes=0` turns the project's AGENTS.md off; MCP
   servers from the user's own config still load. Pi: `--no-extensions
---no-skills`; AGENTS.md is still read. Gemini CLI: `-e none`;
+--no-skills`; AGENTS.md is still read. Omp: `--no-extensions --no-skills
+--no-rules --no-context-files` drops extensions, skills, rules, and context
+  files (`AGENTS.md`, `CLAUDE.md`), while user settings and MCP config may
+  still load. Gemini CLI: `-e none`;
   `.gemini/settings.json` and GEMINI.md have no off switch (the harness
   policy of 2.35.4 already denies reading llm4ts's own packages).
 - **ignored** — nothing reaches argv (every other CLI); API providers run
