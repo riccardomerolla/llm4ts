@@ -12,6 +12,8 @@
 - **Judge existing targets again.** Verdicts stored by an earlier version
   have no status and read as `unknown`, so `modernize-verify` fails until
   `modernize-implement` or `modernize-review` has judged the branch again.
+  Judging reads the branch diff, so do it before the target branch merges: a
+  target that has already merged has no diff left to judge and stays red.
 - The rule table of `equivalence.md` uses the new status words instead of
   `proven (…)`, `FAILING` and `UNEXERCISED`. A rule without vectors is still
   listed and still does not fail the run.
