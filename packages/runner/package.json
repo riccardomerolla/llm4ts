@@ -39,6 +39,7 @@
     "./NodeWriterLock": "./dist/NodeWriterLock.js",
     "./Packs": "./dist/Packs.js",
     "./PiModels": "./dist/PiModels.js",
+    "./RunFold": "./dist/RunFold.js",
     "./RunSummary": "./dist/RunSummary.js",
     "./Terminal": "./dist/Terminal.js",
     "./TerminalInteraction": "./dist/TerminalInteraction.js",

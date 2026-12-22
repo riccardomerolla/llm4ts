@@ -1,19 +1,13 @@
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import type { FlowError } from "@llm4ts/flow/FlowError"
-import {
-  LaneKind,
-  laneClosed,
-  laneOf,
-  laneOpened,
-  type FlowEvent,
-  type Timed
-} from "@llm4ts/flow/FlowEvents"
+import { LaneKind, laneOf, laneOpened, type FlowEvent, type Timed } from "@llm4ts/flow/FlowEvents"
 import { readTrace } from "@llm4ts/flow/Replay"
 import { duration, treeInputsOfTrace, type TreeInput } from "@llm4ts/runner/AgentTree"
 
 export { duration }
 import { presentationOf } from "@llm4ts/runner/EventPresentation"
+import { announcedLanes, makeRunFold, type RunLane, type RunState } from "@llm4ts/runner/RunFold"
 import { formatCount } from "@llm4ts/runner/Terminal"
 import {
   resolveTraceTarget,
@@ -177,13 +171,14 @@ interface TimedAt {
   readonly event: Timed
 }
 
-interface Lane {
-  readonly id: string
+/** A lane of the shared run state; its stages are counted, not kept open. */
+interface Lane extends RunLane<never> {
   readonly kind: LaneKind
-  start: number
-  end: number | undefined
-  status: "done" | "failed" | "running"
-  executor: string | undefined
+  /** Its place in the report, kept when the lane opens again. */
+  readonly order: number
+  readonly end: number | undefined
+  readonly status: "done" | "failed" | "running"
+  firstExecutor: string | undefined
   readonly timed: Array<TimedAt>
   /** Coder prompt sizes, in order. */
   readonly prompts: Array<number>
@@ -295,67 +290,69 @@ const gapsOf = (lane: Lane): ReadonlyArray<Gap> => {
 /** The roster role a seat label stands for, to find its lease. */
 const leaseRole = (label: string): string => (label === "reasoning" ? "reviewer" : label)
 
+const foldRun = makeRunFold<never, Lane>({
+  ...announcedLanes<never, Lane>({
+    fresh: ({ kind }, base, known, lanes) => ({
+      ...base,
+      kind,
+      order: known?.order ?? lanes.length,
+      end: undefined,
+      status: "running",
+      firstExecutor: base.executor,
+      timed: [],
+      prompts: [],
+      estimatedCalls: [],
+      last: base.startedAt,
+      skipped: false,
+      moments: [],
+      openSince: undefined,
+      openTools: 0,
+      tasks: 0,
+      firstTask: undefined,
+      toolCalls: { explore: 0, edit: 0, test: 0, script: 0, other: 0 },
+      firstEdit: undefined,
+      exploreBeforeEdit: 0,
+      unverifiedClaims: 0,
+      lowConfidenceTasks: 0,
+      reviewDiffLines: undefined
+    }),
+    over: (lane, status, at) => ({ ...lane, end: at, status })
+  }),
+  stage: () => undefined,
+  close: (stages) => stages
+})
+
 export const profileOf = (inputs: ReadonlyArray<TreeInput>): ProfileReport => {
-  const lanes = new Map<string, Lane>()
+  let run: RunState<never, Lane> = {
+    startedAt: undefined,
+    now: undefined,
+    stages: [],
+    lanes: []
+  }
   const leases: Array<Lease> = []
   const allTimed: Array<TimedAt> = []
-  let first: number | undefined
-  let lastAt = 0
   let planReady: number | undefined
 
   for (const input of inputs) {
-    first = first ?? input.at
-    lastAt = Math.max(lastAt, input.at)
+    run = foldRun(run, input)
     if (input._tag !== "Event") {
       continue
     }
     const { event, at } = input
     const tagged = laneOf(event)
-    const lane = tagged === undefined ? undefined : lanes.get(tagged.lane)
+    const lane =
+      tagged === undefined ? undefined : run.lanes.find((open) => open.id === tagged.lane)
     switch (event._tag) {
-      case "StageStarted": {
-        const opened = laneOpened(event)
-        if (opened !== undefined) {
-          lanes.set(opened.id, {
-            id: opened.id,
-            kind: opened.kind,
-            start: at,
-            end: undefined,
-            status: "running",
-            executor: event.executor,
-            timed: [],
-            prompts: [],
-            estimatedCalls: [],
-            last: at,
-            skipped: false,
-            moments: [{ at, what: describe(event) }],
-            openSince: undefined,
-            openTools: 0,
-            tasks: 0,
-            firstTask: undefined,
-            toolCalls: { explore: 0, edit: 0, test: 0, script: 0, other: 0 },
-            firstEdit: undefined,
-            exploreBeforeEdit: 0,
-            unverifiedClaims: 0,
-            lowConfidenceTasks: 0,
-            reviewDiffLines: undefined
-          })
-          continue
-        }
-        if (lane !== undefined && !ownStage(lane, event.stage)) {
+      case "StageStarted":
+        if (lane !== undefined && laneOpened(event) === undefined && !ownStage(lane, event.stage)) {
           lane.tasks += 1
           lane.firstTask = lane.firstTask ?? at
         }
         break
-      }
       case "StageCompleted":
       case "StageFailed":
         if (event.stage === "story plan" && event.lane === undefined) {
           planReady = at
-        }
-        if (lane !== undefined && laneClosed(event)?.kind === lane.kind) {
-          lane.end = at
-          lane.status = event._tag === "StageFailed" ? "failed" : "done"
         }
         break
       case "Timed": {
@@ -371,7 +368,7 @@ export const profileOf = (inputs: ReadonlyArray<TreeInput>): ProfileReport => {
               : "other"
           lane.toolCalls[kind] += 1
           if (kind === "edit" && lane.firstEdit === undefined) {
-            lane.firstEdit = at - (lane.firstTask ?? lane.start)
+            lane.firstEdit = at - (lane.firstTask ?? lane.startedAt)
             lane.exploreBeforeEdit = lane.toolCalls.explore
           }
         }
@@ -423,18 +420,20 @@ export const profileOf = (inputs: ReadonlyArray<TreeInput>): ProfileReport => {
     }
     if (lane !== undefined) {
       lane.moments.push({ at, what: describe(event) })
-      lane.executor = lane.executor ?? tagged?.executor
+      lane.firstExecutor = lane.firstExecutor ?? tagged?.executor
       if (!withinTurn.has(event._tag)) {
         lane.last = at
       }
     }
   }
 
+  const lastAt = run.now ?? 0
+  const lanes = [...run.lanes].sort((left, right) => left.order - right.order)
   const estimated = allTimed.length === 0
-  const stories = [...lanes.values()]
+  const stories = lanes
     .filter((lane) => !lane.skipped)
     .map((lane) => storyProfile(lane, lastAt, planReady, estimated))
-  const skipped = [...lanes.values()].filter((lane) => lane.skipped).map((lane) => lane.id)
+  const skipped = lanes.filter((lane) => lane.skipped).map((lane) => lane.id)
 
   const executorOf = (item: TimedAt): string | undefined => {
     if (item.event.executor !== undefined) {
@@ -519,7 +518,7 @@ export const profileOf = (inputs: ReadonlyArray<TreeInput>): ProfileReport => {
     }))
     .sort((left, right) => right.ms - left.ms)
   const waits = counted("wait")
-  const steps = stepStats(estimated ? [] : [...lanes.values()].flatMap(turnSteps))
+  const steps = stepStats(estimated ? [] : lanes.flatMap(turnSteps))
   const outside = [
     ...groupBy(
       allTimed.filter((item) => item.event.lane === undefined),
@@ -547,7 +546,7 @@ export const profileOf = (inputs: ReadonlyArray<TreeInput>): ProfileReport => {
 
   return {
     estimated,
-    wallMs: first === undefined ? 0 : lastAt - first,
+    wallMs: run.startedAt === undefined ? 0 : lastAt - run.startedAt,
     stories,
     skipped,
     totals,
@@ -603,7 +602,7 @@ const storyProfile = (
   planReady: number | undefined,
   estimated: boolean
 ): StoryProfile => {
-  const wallMs = (lane.end ?? lastAt) - lane.start
+  const wallMs = (lane.end ?? lastAt) - lane.startedAt
   const of = (kind: Timed["kind"]) =>
     sum(lane.timed.filter((item) => item.event.kind === kind).map((item) => item.event.ms))
   const coderCalls = lane.timed
@@ -635,10 +634,10 @@ const storyProfile = (
     ...(lane.reviewDiffLines === undefined ? {} : { reviewDiffLines: lane.reviewDiffLines }),
     id: lane.id,
     ...(lane.kind === "story" ? {} : { kind: lane.kind }),
-    ...(lane.executor === undefined ? {} : { executor: lane.executor }),
+    ...(lane.firstExecutor === undefined ? {} : { executor: lane.firstExecutor }),
     status: lane.status,
     wallMs,
-    ...(planReady === undefined ? {} : { queuedMs: Math.max(0, lane.start - planReady) }),
+    ...(planReady === undefined ? {} : { queuedMs: Math.max(0, lane.startedAt - planReady) }),
     time: {
       model,
       tools,
