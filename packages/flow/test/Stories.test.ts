@@ -219,6 +219,8 @@ const baseGit: GitToolShape = {
   removeWorktree: () => Effect.void,
   moveWorktree: () => Effect.void,
   restorePaths: () => Effect.void,
+  headBlobs: Effect.succeed({}),
+  resolveCommit: (revision) => Effect.succeed(revision),
   commitsAhead: () => Effect.succeed(0),
   mergeNoCommit: () => Effect.succeed([]),
   branchExists: () => Effect.succeed(false),

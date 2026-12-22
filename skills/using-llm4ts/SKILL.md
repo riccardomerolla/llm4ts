@@ -46,7 +46,7 @@ other flows across the project (`.llm4ts/flows/`), global
 (`~/.config/llm4ts/flows/`), and built-in tiers. With a global install
 (`npm i -g @llm4ts/shell`), the command is just `llm4ts run …`.
 
-Select the coding agent with `--coder` (`claude`, `codex`, `gemini`, `pi`,
+Select the coding agent with `--coder` (`claude`, `codex`, `gemini`, `pi`, `omp`,
 `agy`, `grok`, `cursor`, `opencode`; default `claude`). The chosen CLI must
 be installed and authenticated:
 

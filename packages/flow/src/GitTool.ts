@@ -45,6 +45,10 @@ export interface GitToolShape {
   readonly listFiles: (
     paths: ReadonlyArray<string>
   ) => Effect.Effect<ReadonlyArray<string>, FlowError>
+  /** The blob id of every file committed at `HEAD`, by path (`git ls-tree -r HEAD`). */
+  readonly headBlobs: Effect.Effect<Readonly<Record<string, string>>, FlowError>
+  /** The commit id `revision` names, or `undefined` when it names none. */
+  readonly resolveCommit: (revision: string) => Effect.Effect<string | undefined, FlowError>
   readonly changedFilesVsBase: (
     base: string,
     threeDot?: boolean
@@ -402,6 +406,31 @@ export const makeGitTool = (
             .split(/\r?\n/)
             .map((line) => line.trim())
             .filter((line) => line.length > 0)
+        )
+      ),
+    // -z keeps paths unquoted, whatever characters they hold.
+    headBlobs: read(
+      "git ls-tree",
+      runOrFail(["ls-tree", "-r", "-z", "HEAD"]).pipe(
+        Effect.map((output) =>
+          Object.fromEntries(
+            output.split("\0").flatMap((entry) => {
+              const match = /^\d+ \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry)
+              return match?.[1] === undefined || match[2] === undefined
+                ? []
+                : [[match[2], match[1]]]
+            })
+          )
+        )
+      )
+    ),
+    // --end-of-options: the revision is user input and must not read as a flag.
+    resolveCommit: (revision) =>
+      read(
+        "git rev-parse",
+        Effect.map(
+          run(["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`]),
+          (result) => (result.exitCode === 0 ? text(result.stdout) : undefined)
         )
       ),
     changedFilesVsBase: (base, threeDot = true) =>

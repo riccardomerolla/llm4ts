@@ -221,6 +221,8 @@ const gitOver = (log: Ref.Ref<ReadonlyArray<string>>, prefix: string): GitToolSh
     branchExists: () => Effect.succeed(false),
     deleteBranch: () => Effect.void,
     isAncestor: () => Effect.succeed(false),
+    headBlobs: Effect.succeed({}),
+    resolveCommit: (revision) => Effect.succeed(revision),
     commitsAhead: () => Effect.succeed(0),
     merge: (branch) => note(`merge:${branch}`)
   }

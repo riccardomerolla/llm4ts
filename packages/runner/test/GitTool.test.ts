@@ -473,6 +473,35 @@ describe("GitTool", () => {
     )
   )
 
+  it.effect("headBlobs lists what is committed, and resolveCommit takes only commits", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const root = yield* temporaryRepository
+        const events = yield* makeCollectingFlowEvents
+        const git = makeGitTool(nodeProcessExecutor, root, events)
+        yield* git.init
+        yield* git.config("user.name", "llm4ts test")
+        yield* git.config("user.email", "llm4ts@example.invalid")
+        yield* Effect.promise(() => writeFile(join(root, "a.txt"), "1\n", "utf8"))
+        yield* Effect.promise(() => writeFile(join(root, "caffè è.txt"), "1\n", "utf8"))
+        yield* git.commitAll("base")
+        const before = yield* git.headBlobs
+        assert.deepStrictEqual(Object.keys(before).sort(), ["a.txt", "caffè è.txt"])
+        assert.match(before["a.txt"] ?? "", /^[0-9a-f]{40,}$/)
+        assert.strictEqual(before["a.txt"], before["caffè è.txt"])
+        // Only a commit moves it.
+        yield* Effect.promise(() => writeFile(join(root, "a.txt"), "2\n", "utf8"))
+        assert.deepStrictEqual(yield* git.headBlobs, before)
+        yield* git.commitAll("two")
+        assert.notStrictEqual((yield* git.headBlobs)["a.txt"], before["a.txt"])
+
+        assert.match((yield* git.resolveCommit("HEAD~1")) ?? "", /^[0-9a-f]{40,}$/)
+        assert.isUndefined(yield* git.resolveCommit("no-such-commit"))
+        assert.isUndefined(yield* git.resolveCommit("--all"))
+      })
+    )
+  )
+
   it.effect("commitsAhead counts the commits HEAD has over a base", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -40,7 +40,8 @@ import {
 } from "@llm4ts/runner"
 import { structuredAndPublish } from "@llm4ts/flow/Usage"
 import { FlowEvents, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
-import { inconclusive, judgeAllPrograms } from "@llm4ts/flow/ProgramJudge"
+import { inconclusive, judgeAllPrograms, judgeBase } from "@llm4ts/flow/ProgramJudge"
+import { settingValue } from "@llm4ts/flow/Settings"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
 import { appendPackLesson, type Pack } from "@llm4ts/flow/Pack"
 import { Task } from "@llm4ts/flow/Plan"
@@ -249,11 +250,13 @@ const program = Effect.gen(function* () {
           })
         )
 
-        const base = yield* context.git.defaultBase
+        const base = yield* judgeBase(context.git, settingValue("LLM4TS_JUDGE_BASE", process.env))
         const diff = yield* context.git.diffVsBase(base)
         if (diff.trim().length === 0) {
           return yield* FlowAborted.make({
-            message: `nothing to review: no diff vs ${base} on this branch`
+            message:
+              `nothing to review: no diff vs ${base} on this branch; to judge a target that has already merged, ` +
+              "set LLM4TS_JUDGE_BASE to the commit before its implementation"
           })
         }
         const changedFiles = yield* context.git.changedFilesVsBase(base)

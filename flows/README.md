@@ -135,7 +135,7 @@ llm4ts run implement --coder codex \
 ```
 
 `llm4ts config set LLM4TS_CODER=codex` makes that agent the default for every
-run. Accepted values are `claude`, `codex`, `gemini`, `pi`, `agy`, `grok`,
+run. Accepted values are `claude`, `codex`, `gemini`, `pi`, `omp`, `agy`, `grok`,
 `cursor`, and `opencode`. The inherited `LLM4ZIO_CODER` name is no longer read
 for migration.
 
@@ -1004,10 +1004,18 @@ are `pass`:
   `docs/modernization/vectors/`).
 - `unsupported`: the pack's coverage rule says `required: captured` and only
   generated vectors exercise the unit.
-- `unknown`: the replay crashed, or no usable judge verdict is stored under
-  `docs/modernization/gate/`. Verdicts written before statuses existed count
-  as `unknown`; run `modernize-implement` or `modernize-review` on the branch,
-  before it merges, to refresh them.
+- `unknown`: the replay crashed, or no judge verdict stored under
+  `docs/modernization/gate/` holds for the current files. That is so when the
+  program was never judged, when its code, spec or scenarios changed since
+  (the report names the files), and for verdicts stored by 4.28.0 or earlier. Run
+  `modernize-implement` or `modernize-review` to judge again.
+
+A target that has already merged has no diff against its default branch. Name
+the commit before the implementation to judge it:
+
+```sh
+llm4ts run modernize-review --repo /path/to/target --set LLM4TS_JUDGE_BASE=<commit>
+```
 
 A rule no vector exercises is listed as `unexercised` and does not fail the
 phase.

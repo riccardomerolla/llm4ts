@@ -1,9 +1,11 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import {
   commitAll,
   failureReport,
+  git,
   initRepo,
   installStub,
   makeFixture,
@@ -59,6 +61,22 @@ const triage = {
 
 const responder = [
   "(prompt) => {",
+  // modernize-review, for the target that is judged after it merged.
+  '  if (prompt.includes("Distill them:")) {',
+  "    return JSON.stringify({ fixes: [], improvements: [], lessons: [] })",
+  "  }",
+  '  if (prompt.includes("Report problems as JSON")) {',
+  '    return JSON.stringify({ issues: [], summary: "clean" })',
+  "  }",
+  '  if (prompt.includes("spec-compliance")) {',
+  "    return JSON.stringify({",
+  "      scores: [",
+  '        { name: "spec-compliance", score: 2, reasoning: "ok" },',
+  '        { name: "scenario-coverage", score: 2, reasoning: "ok" }',
+  "      ],",
+  '      summary: "ok"',
+  "    })",
+  "  }",
   '  if (prompt.includes("Generate equivalence test vectors")) {',
   `    return ${JSON.stringify(JSON.stringify(vectors))}`,
   "  }",
@@ -92,15 +110,30 @@ const replayScript = [
   "'"
 ].join("\n")
 
+const judgedSpec = "# ACCTXFR\n\nRule 1: post the ledger.\n"
+
+const blobOf = (contents: string): string =>
+  createHash("sha1")
+    .update(`blob ${Buffer.byteLength(contents)}\0${contents}`)
+    .digest("hex")
+
 const storedVerdict = (status: string, issues: ReadonlyArray<object> = []): string =>
   JSON.stringify({
     fingerprint: "f",
-    result: { issues, summary: "judge:ACCTXFR", status }
+    result: {
+      issues,
+      summary: "judge:ACCTXFR",
+      status,
+      files: {
+        "docs/specs/ACCTXFR.md": blobOf(judgedSpec),
+        "features/acctxfr.feature": blobOf("Feature: ACCTXFR\n")
+      }
+    }
   })
 
 const seedTarget = (fixture: Fixture): void => {
   initRepo(fixture.target)
-  write(fixture.target, "docs/specs/ACCTXFR.md", "# ACCTXFR\n\nRule 1: post the ledger.\n")
+  write(fixture.target, "docs/specs/ACCTXFR.md", judgedSpec)
   write(fixture.target, "docs/specs/traceability.md", "0100-VALIDATE-INPUT — Rule 1\n")
   // The frozen rule universe extraction wrote; verify reports against it and
   // never re-enumerates from legacy source.
@@ -302,6 +335,53 @@ describe(
         )
         assert.include(report, "| 0100-VALIDATE-INPUT | 1/1 | — | pass |")
         assert.include(report, "| 0200-POST-LEDGER | 1/1 | — | unsupported |")
+      } finally {
+        rmSync(fixture.root, { recursive: true, force: true })
+      }
+    })
+
+    it("judges a merged target from a named commit, then notices later edits", () => {
+      const fixture = makeFixture()
+      try {
+        seedTarget(fixture)
+        rmSync(join(fixture.target, "docs/modernization/gate"), { recursive: true })
+        commitAll(fixture.target, "no verdict yet")
+        const base = git(fixture.target, "rev-parse", "HEAD").trim()
+        const source = "src/Acctxfr.java"
+        const original = "class Acctxfr { void post() {} }\n"
+        write(fixture.target, source, original)
+        commitAll(fixture.target, "implementation, merged to main")
+        installStub(fixture, stubProgram(responder))
+
+        const verify = () => {
+          const result = runFlow(fixture, "modernize-verify", fixture.target)
+          return { result, output: `${result.stdout}${result.stderr}` }
+        }
+        assert.include(verify().output, "ACCTXFR: unknown — no judge verdict is stored")
+
+        const plain = runFlow(fixture, "modernize-review", fixture.target)
+        assert.notStrictEqual(plain.status, 0, "main has no diff against itself")
+        assert.include(`${plain.stdout}${plain.stderr}`, "LLM4TS_JUDGE_BASE")
+
+        const review = runFlow(fixture, "modernize-review", fixture.target, {
+          LLM4TS_JUDGE_BASE: base
+        })
+        assert.strictEqual(review.status, 0, failureReport("review", review))
+        const green = verify()
+        assert.strictEqual(green.result.status, 0, failureReport("verify", green.result))
+
+        // Uncommitted, then committed: neither is what the judge read.
+        write(fixture.target, source, "class Acctxfr { }\n")
+        const stale = `ACCTXFR: unknown — the judge has not read the current ${source}`
+        assert.include(verify().output, stale)
+        const committed = verify()
+        assert.notStrictEqual(committed.result.status, 0, failureReport("verify", committed.result))
+        assert.include(committed.output, stale)
+
+        write(fixture.target, source, original)
+        commitAll(fixture.target, "revert")
+        const reverted = verify()
+        assert.strictEqual(reverted.result.status, 0, failureReport("verify", reverted.result))
       } finally {
         rmSync(fixture.root, { recursive: true, force: true })
       }

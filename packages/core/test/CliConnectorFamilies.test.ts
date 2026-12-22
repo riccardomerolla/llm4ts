@@ -116,7 +116,7 @@ describe("PiConnector", () => {
       parsePiStreamLine(
         '{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"errorMessage":"529"}'
       )[0]?.metadata,
-      { event: "status", status: "retrying", phase: "start", status_detail: "529" }
+      { event: "status", harness: "pi", status: "retrying", phase: "start", status_detail: "529" }
     )
     assert.strictEqual(
       parsePiStreamLine('{"type":"auto_retry_end","success":true}')[0]?.metadata.phase,

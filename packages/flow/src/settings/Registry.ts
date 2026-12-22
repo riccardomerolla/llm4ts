@@ -476,6 +476,13 @@ export const settings = {
     fallback: fallback.off("every wave, with estate-wide coverage"),
     doc: "Scopes modernize-extract to one wave of the approved plan."
   }),
+  LLM4TS_JUDGE_BASE: setting({
+    group: "modernization",
+    scope: "run",
+    value: Value.text,
+    fallback: fallback.off("the default branch"),
+    doc: "The commit modernize-implement and modernize-review judge from. Name the commit before the implementation to judge a target that has already merged."
+  }),
   LLM4TS_EXTRACT_CONCURRENCY: setting({
     group: "modernization",
     scope: "project",
