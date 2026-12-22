@@ -875,18 +875,23 @@ describe("agent tree reducer (ADR 0033)", () => {
     assert.strictEqual(orphan.lanes[0]?.lastTool, "Read x.ts")
   })
 
-  it("shows a harness pause as the lane's state while it lasts", () => {
-    const paused = fold([
-      at(0, StageStarted.make({ stage: "story S01", lane: "S01" })),
-      at(1, Began.make({ lane: "S01", kind: "wait", label: "pi compaction" }))
-    ])
-    assert.deepStrictEqual(paused.lanes[0]?.pause, { label: "pi compaction", since: t0 + 1000 })
-    const over = fold(
-      [at(2, Timed.make({ lane: "S01", kind: "wait", label: "pi compaction", ms: 1000 }))],
-      paused
-    )
-    assert.isUndefined(over.lanes[0]?.pause)
-  })
+  it.each(["pi compaction", "omp retry"])(
+    "shows a harness pause (%s) as the lane's state",
+    (label) => {
+      const paused = fold([
+        at(0, StageStarted.make({ stage: "story S01", lane: "S01" })),
+        at(1, Began.make({ lane: "S01", kind: "wait", label }))
+      ])
+      assert.deepStrictEqual(paused.lanes[0]?.pause, { label, since: t0 + 1000 })
+      const over = fold([at(2, Timed.make({ lane: "S01", kind: "wait", label, ms: 1000 }))], paused)
+      assert.isUndefined(over.lanes[0]?.pause)
+      const waiting = fold([
+        at(0, StageStarted.make({ stage: "story S01", lane: "S01" })),
+        at(1, Began.make({ lane: "S01", kind: "wait", label: "merge lock" }))
+      ])
+      assert.isUndefined(waiting.lanes[0]?.pause)
+    }
+  )
 })
 
 describe("agent tree: tasks beside the story's coder (ADR 0034)", () => {

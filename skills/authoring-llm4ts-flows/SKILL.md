@@ -92,7 +92,7 @@ npx -y @llm4ts/shell run <name> "<task>"      # mock provider: canned answer, ex
 
 To drive the user's coding agent instead of an API provider, replace the
 `coder` line and add `coderFromEnvironment` to the `@llm4ts/runner` import;
-`LLM4TS_CODER` selects the CLI (`claude` default, `codex`, `gemini`, `pi`,
+`LLM4TS_CODER` selects the CLI (`claude` default, `codex`, `gemini`, `pi`, `omp`,
 `agy`, `grok`, `cursor`, `opencode`):
 
 ```ts

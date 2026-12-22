@@ -300,19 +300,28 @@ const toolEnded = (
     )
   })
 
-/** A harness pause (`statusChunk`) as a wait on the lane: `Began` at its start, `Timed` at its end. */
-const pauseLabels: Readonly<Record<string, string>> = {
-  retrying: "pi retry",
-  compacting: "pi compaction"
+const pauseWords: Readonly<Record<string, string>> = {
+  retrying: "retry",
+  compacting: "compaction"
 }
 
+/** The wait label of a harness pause, `pi retry` or `omp compaction`; nothing for another status. */
+const pauseLabel = (chunk: LlmChunk): string | undefined => {
+  const word = pauseWords[chunk.metadata.status ?? ""]
+  return word === undefined ? undefined : `${chunk.metadata.harness ?? "harness"} ${word}`
+}
+
+/** Whether a wait label is a harness pausing itself, not the roster or a gate. */
+export const isHarnessPause = (label: string): boolean => /^\S+ (retry|compaction)$/u.test(label)
+
+/** A harness pause (`statusChunk`) as a wait on the lane: `Began` at its start, `Timed` at its end. */
 const statusChanged = (
   events: FlowEventsShape,
   pauses: Ref.Ref<ReadonlyArray<{ readonly label: string; readonly at: number }>>,
   chunk: LlmChunk
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const label = pauseLabels[chunk.metadata.status ?? ""]
+    const label = pauseLabel(chunk)
     if (label === undefined) {
       return
     }

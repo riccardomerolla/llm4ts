@@ -43,7 +43,7 @@ repository and the coding agent you have installed:
 llm4ts run implement --coder codex "Add a multiply function next to add, with tests"
 ```
 
-`--coder` is `claude` (default), `codex`, `gemini`, `pi`, `agy`, `grok`,
+`--coder` is `claude` (default), `codex`, `gemini`, `pi`, `omp`, `agy`, `grok`,
 `cursor`, or `opencode`; the CLI must be installed and logged in.
 `llm4ts config set LLM4TS_CODER=codex` makes it the default for every run.
 Every task is a commit on the flow's branch, the plan lives under

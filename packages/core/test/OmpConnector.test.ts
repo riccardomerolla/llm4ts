@@ -202,10 +202,11 @@ describe("OmpConnector", () => {
     assert.deepStrictEqual(parseOmpStreamLine("not json"), [])
     assert.deepStrictEqual(
       parseOmpStreamLine('{"type":"auto_retry_start","errorMessage":"529"}')[0]?.metadata,
-      { event: "status", status: "retrying", phase: "start", status_detail: "529" }
+      { event: "status", harness: "omp", status: "retrying", phase: "start", status_detail: "529" }
     )
     assert.deepStrictEqual(parseOmpStreamLine('{"type":"compaction_end"}')[0]?.metadata, {
       event: "status",
+      harness: "omp",
       status: "compacting",
       phase: "end"
     })
