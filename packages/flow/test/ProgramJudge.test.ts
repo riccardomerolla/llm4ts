@@ -19,7 +19,8 @@ import {
   judgeAllPrograms,
   unimplemented,
   withJudgment,
-  storedStatus,
+  judgeBase,
+  lookupVerdict,
   type ProgramJudgeOptions
 } from "@llm4ts/flow/ProgramJudge"
 import { makeMemoryWorkspace } from "@llm4ts/flow/Workspace"
@@ -100,6 +101,8 @@ const fakeGit = (
   removeWorktree: () => Effect.void,
   moveWorktree: () => Effect.void,
   restorePaths: () => Effect.void,
+  headBlobs: Effect.succeed({}),
+  resolveCommit: (revision) => Effect.succeed(revision),
   commitsAhead: () => Effect.succeed(0),
   mergeNoCommit: () => Effect.succeed([]),
   branchExists: () => Effect.succeed(false),
@@ -372,15 +375,20 @@ describe("ProgramJudge statuses", () => {
         specFor: () => Effect.succeed(spec)
       })
       const run = judgeAllPrograms(options).pipe(Effect.provideService(FlowEvents, events))
-      return { run, files, calls }
+      const status = (label: string) =>
+        lookupVerdict(
+          { files, gateDir: "gate", pack: options.pack, programs: options.programs, current: {} },
+          label
+        ).pipe(Effect.map((stored) => stored?.status))
+      return { run, files, calls, status }
     })
 
   it.effect("stores pass and fail, and calls a skipped program unknown", () =>
     Effect.gen(function* () {
       const green = yield* judged(fullMarks, "spec")
       assert.deepStrictEqual((yield* green.run).statuses, { Payroll: "pass", Ledger: "unknown" })
-      assert.strictEqual(yield* storedStatus(green.files, "gate", "Payroll"), "pass")
-      assert.isUndefined(yield* storedStatus(green.files, "gate", "Ledger"))
+      assert.strictEqual(yield* green.status("Payroll"), "pass")
+      assert.isUndefined(yield* green.status("Ledger"))
       const red = yield* judged(subBar, "spec")
       assert.strictEqual((yield* red.run).statuses["Payroll"], "fail")
     })
@@ -436,10 +444,10 @@ describe("ProgramJudge statuses", () => {
       const old = stored.replace(',"status":"pass"', "")
       assert.notStrictEqual(old, stored)
       const second = yield* judged(fullMarks, "spec", { "gate/Payroll.json": old })
-      assert.strictEqual(yield* storedStatus(second.files, "gate", "Payroll"), "unknown")
+      assert.strictEqual(yield* second.status("Payroll"), "unknown")
       yield* second.run
       assert.lengthOf(yield* Ref.get(second.calls), 1)
-      assert.strictEqual(yield* storedStatus(second.files, "gate", "Payroll"), "pass")
+      assert.strictEqual(yield* second.status("Payroll"), "pass")
     })
   )
 
@@ -450,6 +458,150 @@ describe("ProgramJudge statuses", () => {
       assert.strictEqual(verdicts.statuses["Payroll"], "unknown")
       assert.isFalse(verdicts.isClean)
       assert.lengthOf(yield* Ref.get(blank.calls), 0)
+    })
+  )
+})
+
+describe("what a stored verdict covers", () => {
+  const committed = {
+    "src/Payroll.java": "p1",
+    "src/PayrollHelper.java": "h1",
+    "pom.xml": "x1",
+    "README.md": "r1",
+    "docs/specs/Payroll.md": "s1",
+    "features/payroll.feature": "f1"
+  }
+
+  /** One repository whose committed files and diff the test moves along. */
+  const repository = Effect.gen(function* () {
+    const events = yield* makeCollectingFlowEvents
+    const { store: files } = yield* makeMemoryPlainFileStore()
+    const pack = yield* testPack("src/<NAME>.*\\.java")
+    const { judge } = yield* recordingJudge(fullMarks)
+    const programs = ["Payroll"]
+    const judgeAt = (
+      headBlobs: Readonly<Record<string, string>>,
+      changed: ReadonlyArray<string>,
+      options: { readonly dirty?: ReadonlyArray<string>; readonly judge?: Evaluator<Sample> } = {}
+    ) =>
+      Effect.gen(function* () {
+        const base = yield* makeOptions({
+          pack,
+          judge: options.judge ?? judge,
+          files,
+          programs,
+          git: {
+            ...fakeGit(changed, (paths) =>
+              paths.map((path) => `${path}@${headBlobs[path] ?? ""}`).join("\n")
+            ),
+            headBlobs: Effect.succeed(headBlobs),
+            uncommittedFiles: Effect.succeed(options.dirty ?? [])
+          }
+        })
+        return yield* judgeAllPrograms(base).pipe(Effect.provideService(FlowEvents, events))
+      })
+    const lookup = (current: Readonly<Record<string, string>>, label = "Payroll") =>
+      lookupVerdict({ files, gateDir: "gate", pack, programs, current }, label)
+    return { judgeAt, lookup }
+  })
+  const all = Object.keys(committed)
+
+  it.effect("holds while nothing it covers changed, and names what did", () =>
+    Effect.gen(function* () {
+      const { judgeAt, lookup } = yield* repository
+      yield* judgeAt(committed, all)
+      assert.deepStrictEqual(yield* lookup(committed), { status: "pass", uncovered: [] })
+      const { "src/PayrollHelper.java": _removed, ...without } = committed
+      const cases: ReadonlyArray<readonly [Readonly<Record<string, string>>, string]> = [
+        [{ ...committed, "src/Payroll.java": "p2" }, "src/Payroll.java"],
+        [{ ...committed, "src/Payroll.java": "uncommitted" }, "src/Payroll.java"],
+        [{ ...committed, "src/PayrollNew.java": "n1" }, "src/PayrollNew.java"],
+        [without, "src/PayrollHelper.java"],
+        [{ ...committed, "docs/specs/Payroll.md": "s2" }, "docs/specs/Payroll.md"],
+        [{ ...committed, "docs/specs/decisions.md": "d1" }, "docs/specs/decisions.md"],
+        [{ ...committed, "features/payroll.feature": "f2" }, "features/payroll.feature"]
+      ]
+      for (const [current, path] of cases) {
+        assert.deepStrictEqual(
+          yield* lookup(current),
+          { status: "unknown", uncovered: [path] },
+          path
+        )
+      }
+    })
+  )
+
+  it.effect("ignores the flows' own records and another pass's files", () =>
+    Effect.gen(function* () {
+      const { judgeAt, lookup } = yield* repository
+      yield* judgeAt(committed, all)
+      const unrelated = {
+        ...committed,
+        "docs/modernization/gate/Payroll.json": "g1",
+        "docs/specs/fixes/fix-Payroll.md": "g1",
+        "README.md": "r2"
+      }
+      assert.strictEqual((yield* lookup(unrelated))?.status, "pass")
+      assert.strictEqual((yield* lookup(unrelated, "unassigned"))?.status, "pass")
+      const pom = { ...committed, "pom.xml": "x2" }
+      assert.strictEqual((yield* lookup(pom))?.status, "pass")
+      assert.deepStrictEqual(yield* lookup(pom, "unassigned"), {
+        status: "unknown",
+        uncovered: ["pom.xml"]
+      })
+    })
+  )
+
+  it.effect("does not let a small diff vouch for code it did not contain", () =>
+    Effect.gen(function* () {
+      const { judgeAt, lookup } = yield* repository
+      // Already merged and never judged: the follow-up only touched the helper.
+      yield* judgeAt(committed, ["src/PayrollHelper.java"])
+      assert.deepStrictEqual(yield* lookup(committed), {
+        status: "unknown",
+        uncovered: ["src/Payroll.java"]
+      })
+      // Judged from before the implementation, everything is covered.
+      yield* judgeAt(committed, all)
+      assert.strictEqual((yield* lookup(committed))?.status, "pass")
+      // A later small diff keeps what the passing verdict covered.
+      const next = { ...committed, "src/PayrollHelper.java": "h2" }
+      yield* judgeAt(next, ["src/PayrollHelper.java"])
+      assert.strictEqual((yield* lookup(next))?.status, "pass")
+    })
+  )
+
+  it.effect("carries nothing over from a verdict that failed", () =>
+    Effect.gen(function* () {
+      const { judgeAt, lookup } = yield* repository
+      const failing = yield* recordingJudge(subBar)
+      yield* judgeAt(committed, all, { judge: failing.judge })
+      const next = { ...committed, "src/PayrollHelper.java": "h2" }
+      yield* judgeAt(next, ["src/PayrollHelper.java"])
+      assert.deepStrictEqual((yield* lookup(next))?.uncovered, ["src/Payroll.java"])
+    })
+  )
+
+  it.effect("does not cover a file that had uncommitted edits when it was judged", () =>
+    Effect.gen(function* () {
+      const { judgeAt, lookup } = yield* repository
+      yield* judgeAt(committed, all, { dirty: ["src/Payroll.java"] })
+      assert.deepStrictEqual((yield* lookup(committed))?.uncovered, ["src/Payroll.java"])
+    })
+  )
+
+  it.effect("judges from the named commit, and refuses a name that is none", () =>
+    Effect.gen(function* () {
+      const git = {
+        ...fakeGit([], () => ""),
+        resolveCommit: (revision: string) =>
+          Effect.succeed(revision === "v1" ? "abc123" : undefined)
+      }
+      assert.strictEqual(yield* judgeBase(git, undefined), "main")
+      assert.strictEqual(yield* judgeBase(git, "v1"), "abc123")
+      const error = yield* Effect.flip(judgeBase(git, "nope"))
+      assert.strictEqual(error._tag, "Aborted")
+      assert.include(error.message, "LLM4TS_JUDGE_BASE names no commit: nope")
     })
   )
 })

@@ -51,13 +51,16 @@ import { capped, renderTruncation, truncations, withShrink } from "@llm4ts/flow/
 import { type FlowError } from "@llm4ts/flow/FlowError"
 import { FlowEvents, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
 import {
+  committedFiles,
   inconclusive,
   judgeAllPrograms,
+  judgeBase,
   storedVerdict,
+  traceabilityFiles,
   traceabilityLabel,
+  type FileBlobs,
   type ProgramVerdict
 } from "@llm4ts/flow/ProgramJudge"
-import { fingerprintOf } from "@llm4ts/flow/ReviewCache"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
 import { ApprovedMarker, DraftApprovalMarker, requireApproval } from "@llm4ts/flow/Approval"
 import { loadPatternCards, taggedPatternIds } from "@llm4ts/flow/Patterns"
@@ -169,6 +172,7 @@ const traceabilityPass = (
     readonly files: PlainFileStoreShape
     readonly gateDir: string
   },
+  covered: FileBlobs,
   trace: string,
   changedFiles: ReadonlyArray<string>,
   userPrompt: string
@@ -178,7 +182,8 @@ const traceabilityPass = (
   storedVerdict(
     options,
     traceabilityLabel,
-    fingerprintOf([trace, ...changedFiles]),
+    [trace, ...changedFiles],
+    covered,
     withShrink(`judge[${traceabilityLabel}]`, (cap) =>
       Effect.gen(function* () {
         const cappedTrace = yield* capped("traceability", trace, Math.floor(cap / 2))
@@ -447,7 +452,10 @@ const program = Effect.gen(function* () {
             const gateDir = join(input.workDir, ModDir, "gate")
             const rounds = judgeRounds()
             for (let round = 1; round <= rounds; round += 1) {
-              const base = yield* context.git.defaultBase
+              const base = yield* judgeBase(
+                context.git,
+                settingValue("LLM4TS_JUDGE_BASE", process.env)
+              )
               const programs = yield* specPrograms(target, pack.specsDir)
               const perProgram = yield* judgeAllPrograms({
                 pack,
@@ -474,6 +482,7 @@ const program = Effect.gen(function* () {
               const changed = yield* context.git.changedFilesVsBase(base)
               const traced = yield* traceabilityPass(
                 { judge: complianceJudge, dimensions: complianceDimensions, files, gateDir },
+                traceabilityFiles(pack, yield* committedFiles(context.git)),
                 trace,
                 changed,
                 input.prompt

@@ -180,6 +180,8 @@ const makeFakeGit = (log: Ref.Ref<GitLog>): GitToolShape => ({
   removeWorktree: (_path, _force) => Effect.void,
   moveWorktree: (_from, _to) => Effect.void,
   restorePaths: () => Effect.void,
+  headBlobs: Effect.succeed({}),
+  resolveCommit: (revision) => Effect.succeed(revision),
   commitsAhead: () => Effect.succeed(0),
   mergeNoCommit: () => Effect.succeed([]),
   branchExists: (_name) => Effect.succeed(false),

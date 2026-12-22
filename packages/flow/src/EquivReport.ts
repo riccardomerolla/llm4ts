@@ -61,12 +61,13 @@ export const ruleVerdicts = (
 /**
  * A program's standing: the judge's stored verdict, and whether its vectors
  * were generated from the whole spec. `judged` is undefined when there is no
- * stored verdict.
+ * stored verdict; `uncovered` lists files the verdict does not hold for.
  */
 export const programStatus = (
   program: string,
   judged: VerdictStatus | undefined,
-  vectors: ReadonlyArray<EquivVector>
+  vectors: ReadonlyArray<EquivVector>,
+  uncovered: ReadonlyArray<string> = []
 ): ProgramStatus => {
   const partialVectors = vectors.some(
     (vector) => vector.program === program && vector.truncated === true
@@ -79,7 +80,10 @@ export const programStatus = (
     unknown:
       judged === undefined
         ? "no judge verdict is stored"
-        : "the stored verdict has no usable status"
+        : uncovered.length > 0
+          ? `the judge has not read the current ${uncovered.slice(0, 3).join(", ")}` +
+            (uncovered.length > 3 ? ` and ${uncovered.length - 3} more` : "")
+          : "the stored verdict has no usable status"
   }
   return {
     program,

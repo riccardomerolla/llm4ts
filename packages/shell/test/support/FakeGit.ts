@@ -41,6 +41,8 @@ export const fakeGit = (
     branchExists: () => Effect.succeed(true),
     deleteBranch: () => ok,
     isAncestor: () => Effect.succeed(true),
+    headBlobs: Effect.succeed({}),
+    resolveCommit: (revision) => Effect.succeed(revision),
     commitsAhead: () => Effect.succeed(0),
     merge: () => ok,
     mergeNoCommit: () => Effect.succeed([])

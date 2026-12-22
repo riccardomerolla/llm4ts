@@ -71,7 +71,12 @@ import {
 } from "@llm4ts/runner"
 import { Task } from "@llm4ts/flow/Plan"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
-import { storedStatus, traceabilityLabel, unassignedLabel } from "@llm4ts/flow/ProgramJudge"
+import {
+  currentFiles,
+  lookupVerdict,
+  traceabilityLabel,
+  unassignedLabel
+} from "@llm4ts/flow/ProgramJudge"
 import { aggregateStatus } from "@llm4ts/flow/Review"
 import { parseRuleUniverse } from "@llm4ts/flow/RuleUniverse"
 import { matchingFiles } from "@llm4ts/flow/SpecChecks"
@@ -424,6 +429,9 @@ const program = Effect.gen(function* () {
           })
         }
 
+        // Read before this run writes anything of its own.
+        const current = yield* currentFiles(context.git)
+
         // Generated-first and resumable per program: an existing .jsonl is kept.
         yield* stage(
           context.events,
@@ -579,20 +587,27 @@ const program = Effect.gen(function* () {
 
         // The judge runs in modernize-implement and modernize-review; what it
         // concluded, and on how much of its context, is stored per program.
-        const gateDir = join(input.workDir, ModDir, "gate")
+        const lookup = {
+          files,
+          gateDir: join(input.workDir, ModDir, "gate"),
+          pack,
+          programs,
+          current
+        }
         const vectorsReplayed = verdicts.map((verdict) => verdict.vector)
         const programStatuses: Array<ProgramStatus> = []
         for (const name of programs) {
+          const stored = yield* lookupVerdict(lookup, name)
           programStatuses.push(
-            programStatus(name, yield* storedStatus(files, gateDir, name), vectorsReplayed)
+            programStatus(name, stored?.status, vectorsReplayed, stored?.uncovered)
           )
         }
         // The cross-program passes only exist when the branch gave them
         // something to judge, so their absence says nothing.
         for (const label of [unassignedLabel, traceabilityLabel]) {
-          const status = yield* storedStatus(files, gateDir, label)
-          if (status !== undefined) {
-            programStatuses.push(programStatus(label, status, []))
+          const stored = yield* lookupVerdict(lookup, label)
+          if (stored !== undefined) {
+            programStatuses.push(programStatus(label, stored.status, [], stored.uncovered))
           }
         }
         const rules = ruleVerdicts(verdicts, allRules, requiresCaptured)
@@ -764,7 +779,8 @@ const program = Effect.gen(function* () {
                 .filter(({ status }) => status === "unsupported")
                 .map(({ rule }) => `- ${rule}: unsupported — no captured vector exercises it`),
               `see ${ModDir}/equivalence.md. A judge verdict is refreshed by modernize-implement or ` +
-                "modernize-review on the branch; a truncated one also needs a larger " +
+                "modernize-review; on a target that has already merged, run modernize-review with " +
+                "--set LLM4TS_JUDGE_BASE=<commit before the implementation>. A truncated one also needs a larger " +
                 `LLM4TS_CONTEXT_BUDGET or a smaller spec, and truncated vectors their file under ` +
                 `${ModDir}/vectors deleted`
             ].join("\n")

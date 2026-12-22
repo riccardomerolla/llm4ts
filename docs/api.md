@@ -126,8 +126,8 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   flows append it to `provenance.json` — and `isolateTruncations` scopes a
   private log.
 - `@llm4ts/flow/ProgramJudge`: per-program spec-compliance judging. Each
-  verdict carries a `VerdictStatus` (ADR 0039), stored with it and read back
-  by `storedStatus`.
+  verdict carries a `VerdictStatus` (ADR 0039) and the files it covers;
+  `lookupVerdict` reads it back and checks it against the current files.
 - `@llm4ts/flow/RuleUniverse`: the `rules.txt` format shared by the
   modernize flows.
   `groupFiles` partitions changed files by the pack's per-program regex;

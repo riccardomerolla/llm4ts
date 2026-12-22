@@ -137,6 +137,8 @@ export const makeMemoryCheckout = (root: string, initial: Tree): Effect.Effect<M
       branchExists: () => unused,
       deleteBranch: () => unused,
       isAncestor: () => unused,
+      headBlobs: unused,
+      resolveCommit: () => unused,
       commitsAhead: () => unused,
       merge: () => unused,
       mergeNoCommit: () => unused
