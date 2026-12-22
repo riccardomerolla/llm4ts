@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **Effect 4.2.1.** Every `effect` and `@effect/*` pin moves from 4.1.7 to
+  4.2.1 (`@effect/platform-node`, `@effect/platform-node-shared`,
+  `@effect/vitest`), still exact, peers included. A flow project that
+  installs its own `@llm4ts/*` packages must pin `effect` at 4.2.1 too.
+  In `llm4ts mcp`, JSON-RPC error responses no longer carry Effect causes.
 - `modernize-verify` notices what changed after judging (ADR 0039). A stored
   verdict lists the files it covers, and a program whose code, spec,
   scenarios or `decisions.md` differ from what the judge read is `unknown`,
