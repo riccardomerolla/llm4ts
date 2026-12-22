@@ -44,7 +44,7 @@ describe("ConnectorFactories", () => {
         })
       )
 
-      assert.strictEqual(ids.length, 15)
+      assert.strictEqual(ids.length, 16)
       assert.deepStrictEqual(
         new Set(ids.map((id) => id.value)),
         new Set([
@@ -59,6 +59,7 @@ describe("ConnectorFactories", () => {
           "gemini-cli",
           "codex",
           "pi",
+          "omp",
           "antigravity-cli",
           "grok",
           "cursor",
@@ -97,6 +98,9 @@ describe("ConnectorFactories", () => {
       const gemini = yield* registry.resolveCli(
         CliConnectorConfig.make({ connectorId: ConnectorIds.GeminiCli })
       )
+      const omp = yield* registry.resolveCli(
+        CliConnectorConfig.make({ connectorId: ConnectorIds.Omp })
+      )
       const antigravity = yield* registry.resolveCli(
         CliConnectorConfig.make({
           connectorId: ConnectorIds.AntigravityCli
@@ -127,6 +131,10 @@ describe("ConnectorFactories", () => {
       assert.strictEqual(claude.capabilities.readOnlyEnforcement, "enforced")
       // Plan mode is a policy-engine deny from gemini 0.37.0; older CLIs refuse the seat.
       assert.strictEqual(gemini.capabilities.readOnlyEnforcement, "enforced")
+      assert.isTrue(omp.capabilities.interactiveSessions)
+      assert.strictEqual(omp.capabilities.readOnlyEnforcement, "enforced")
+      assert.strictEqual(omp.capabilities.effort, "mapped")
+      assert.strictEqual(omp.capabilities.isolatedHeadless, "partial")
       assert.strictEqual(antigravity.capabilities.readOnlyEnforcement, "advisory")
       assert.strictEqual(mock.capabilities.readOnlyEnforcement, "enforced")
     })

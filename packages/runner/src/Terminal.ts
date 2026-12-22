@@ -16,6 +16,7 @@ import {
 } from "@llm4ts/flow/FlowEvents"
 import { atLeast, controlText, presentationOf, type Verbosity } from "./EventPresentation.ts"
 import { formatCount } from "./Format.ts"
+import { endsStage, makeRunFold, openLane, type RunLane, type RunState } from "./RunFold.ts"
 
 /** Lives in `Format`, which the `watch --web` page shares; kept here for importers. */
 export { formatCount }
@@ -302,13 +303,10 @@ export const indentBlock = (depth: number, rendered: string): string => {
   return lines.map((line, index) => `${padding}${index === 0 ? "" : "  "}${line}`).join("\n")
 }
 
-const closesChild = (event: FlowEvent): boolean =>
-  event._tag === "StageCompleted" || event._tag === "StageFailed" || event._tag === "Aborted"
-
 export const indentDepths = (events: ReadonlyArray<FlowEvent>): ReadonlyArray<number> => {
   let depth = 0
   return events.map((event) => {
-    if (closesChild(event)) {
+    if (endsStage(event)) {
       depth = Math.max(0, depth - 1)
       return depth
     }
@@ -560,63 +558,137 @@ export const rendersLanedEvent = (verbosity: Verbosity, event: FlowEvent): boole
     ? verbosity === "Verbose" || verbosity === "Debug"
     : rendersEvent(verbosity, event)
 
-interface LaneState {
-  readonly index: number
-  depth: number
-  stages: ReadonlyArray<OpenStage>
-  tools: number
-  executor: string | undefined
-  readonly startedAt: number
+/** Tokens of the completed calls, and of each call still streaming. */
+interface Usage {
   readonly tokens: TokenTally
-  readonly inFlight: Map<string, TokenTally>
-  lastTool: { readonly tool: string; readonly at: number } | undefined
+  readonly inFlight: ReadonlyMap<string, TokenTally>
+}
+
+/**
+ * A concurrent story on screen, with a stage stack of its own: one shared stack
+ * would interleave the stories' stages and close the wrong one.
+ */
+interface TerminalLane extends RunLane<OpenStage>, Usage {
+  /** Picks its colour: how many lanes were on screen when it opened. */
+  readonly index: number
+  readonly tools: number
+  readonly lastTool: { readonly tool: string; readonly at: number } | undefined
+}
+
+/** The shared run state; its own usage is that of events outside any lane. */
+interface TerminalState extends RunState<OpenStage, TerminalLane>, Usage {
+  readonly stats: TerminalRunStats
 }
 
 /** Tokens in and out so far; `estimated` once any report was an estimate. */
 export interface TokenTally {
-  input: number
-  output: number
-  estimated: boolean
+  readonly input: number
+  readonly output: number
+  readonly estimated: boolean
 }
 
-const emptyTally = (): TokenTally => ({ input: 0, output: 0, estimated: false })
+const noUsage: Usage = {
+  tokens: { input: 0, output: 0, estimated: false },
+  inFlight: new Map()
+}
 
 /** The completed calls' tally plus every call still streaming. */
-const withInFlight = (tally: TokenTally, inFlight: ReadonlyMap<string, TokenTally>): TokenTally => {
-  let input = tally.input
-  let output = tally.output
+const withInFlight = ({ tokens, inFlight }: Usage): TokenTally => {
+  let input = tokens.input
+  let output = tokens.output
   for (const call of inFlight.values()) {
     input += call.input
     output += call.output
   }
-  return { input, output, estimated: tally.estimated }
+  return { input, output, estimated: tokens.estimated }
 }
 
-/** A progress event's effect on the calls in flight. */
-const trackProgress = (inFlight: Map<string, TokenTally>, event: FlowEvent): void => {
-  if (event._tag !== "UsageProgress") {
-    return
+/** The usage once an event reported some: a finished call adds, a streaming one replaces itself. */
+const usageAfter = (usage: Usage, event: FlowEvent): Usage => {
+  if (event._tag === "TokensUsed") {
+    const { tokens } = usage
+    return {
+      ...usage,
+      tokens: {
+        input: tokens.input + event.usage.prompt,
+        output: tokens.output + event.usage.completion,
+        estimated: tokens.estimated || event.model?.startsWith("estimated:") === true
+      }
+    }
   }
+  if (event._tag !== "UsageProgress") {
+    return usage
+  }
+  const inFlight = new Map(usage.inFlight)
   if (event.done === true || event.usage === undefined) {
     inFlight.delete(event.call)
-    return
+  } else {
+    inFlight.set(event.call, {
+      input: event.usage.prompt,
+      output: event.usage.completion,
+      estimated: false
+    })
   }
-  inFlight.set(event.call, {
-    input: event.usage.prompt,
-    output: event.usage.completion,
-    estimated: false
-  })
+  return { ...usage, inFlight }
 }
 
-const addTokens = (tally: TokenTally, event: FlowEvent): void => {
-  if (event._tag !== "TokensUsed") {
-    return
-  }
-  tally.input += event.usage.prompt
-  tally.output += event.usage.completion
-  if (event.model?.startsWith("estimated:") === true) {
-    tally.estimated = true
-  }
+/**
+ * Any event of a lane puts it on screen, and it leaves with its last open
+ * stage. A stage's end closes the innermost one, whatever its name.
+ */
+const foldRun = makeRunFold<OpenStage, TerminalLane>({
+  laneOf: laneOfEvent,
+  open: (_event, at, tagged, known, lanes) =>
+    known === undefined
+      ? {
+          ...openLane(tagged.lane, at, tagged.executor),
+          ...noUsage,
+          index: lanes.length,
+          tools: 0,
+          lastTool: undefined
+        }
+      : undefined,
+  end: (lane) => (lane.stages.length === 0 ? undefined : lane),
+  stage: (event, at) => ({ name: terminalSafe(event.stage), startedAt: at }),
+  close: (stages) => stages.slice(0, -1)
+})
+
+const emptyTerminal: TerminalState = {
+  startedAt: undefined,
+  now: undefined,
+  stages: [],
+  lanes: [],
+  ...noUsage,
+  stats: { stagesCompleted: 0, stagesFailed: 0 }
+}
+
+const statsAfter = (stats: TerminalRunStats, event: FlowEvent): TerminalRunStats =>
+  event._tag === "StageCompleted"
+    ? { ...stats, stagesCompleted: stats.stagesCompleted + 1 }
+    : event._tag === "StageFailed"
+      ? { ...stats, stagesFailed: stats.stagesFailed + 1 }
+      : stats
+
+const reduceTerminal = (before: TerminalState, at: number, event: FlowEvent): TerminalState => {
+  const folded = foldRun(before, { _tag: "Event", at, event })
+  const state = { ...folded, stats: statsAfter(folded.stats, event) }
+  const tagged = laneOfEvent(event)
+  return tagged === undefined
+    ? { ...state, ...usageAfter({ tokens: state.tokens, inFlight: state.inFlight }, event) }
+    : {
+        ...state,
+        lanes: state.lanes.map((lane) =>
+          lane.id !== tagged.lane
+            ? lane
+            : {
+                ...lane,
+                ...usageAfter({ tokens: lane.tokens, inFlight: lane.inFlight }, event),
+                ...(event._tag === "ToolUse"
+                  ? { tools: lane.tools + 1, lastTool: { tool: terminalSafe(event.tool), at } }
+                  : {})
+              }
+        )
+      }
 }
 
 /** `3.5k tokens` (in and out together), `~` when estimated; empty before any report. */
@@ -683,16 +755,7 @@ export const consumeTerminalEvents = Effect.fn("@llm4ts/runner/Terminal.consume"
   verbosity: Verbosity = "Normal",
   options: TerminalConsumerOptions = {}
 ): Effect.fn.Return<TerminalConsumer, never, Scope.Scope> {
-  const depth = yield* Ref.make(0)
-  const stages = yield* Ref.make<ReadonlyArray<OpenStage>>([])
-  // Concurrent stories keep their own stage stacks: one shared stack
-  // interleaves their stages, closes the wrong one, and shows whichever
-  // story started last as the only thing running.
-  const lanes = new Map<string, LaneState>()
-  // Tokens of events outside any lane: the whole run, for a flow with one coder.
-  const runTokens = emptyTally()
-  const runInFlight = new Map<string, TokenTally>()
-  const statsRef = yield* Ref.make<TerminalRunStats>({ stagesCompleted: 0, stagesFailed: 0 })
+  const run = yield* Ref.make(emptyTerminal)
   const palette = surface.palette
   const timestampPrefix =
     options.timestamps === true
@@ -703,36 +766,23 @@ export const consumeTerminalEvents = Effect.fn("@llm4ts/runner/Terminal.consume"
 
   const refreshStatus = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
-    const global = (yield* Ref.get(stages)).at(-1)?.name
+    const state = yield* Ref.get(run)
     yield* surface.setStatus(
       statusBlock(
-        global,
-        [...lanes.entries()].map(([lane, state]) => ({
-          lane,
-          executor: state.executor,
-          stage: state.stages.at(-1)?.name,
-          elapsedMs: now - state.startedAt,
-          tools: state.tools,
-          tokens: withInFlight(state.tokens, state.inFlight),
-          activity: activityOf(state.lastTool, now)
+        state.stages.at(-1)?.name,
+        state.lanes.map((lane) => ({
+          lane: lane.id,
+          executor: lane.executor,
+          stage: lane.stages.at(-1)?.name,
+          elapsedMs: now - lane.startedAt,
+          tools: lane.tools,
+          tokens: withInFlight(lane),
+          activity: activityOf(lane.lastTool, now)
         })),
-        withInFlight(runTokens, runInFlight)
+        withInFlight(state)
       )
     )
   })
-
-  const countStage = (event: FlowEvent): Effect.Effect<void> =>
-    event._tag === "StageCompleted"
-      ? Ref.update(statsRef, (current) => ({
-          ...current,
-          stagesCompleted: current.stagesCompleted + 1
-        }))
-      : event._tag === "StageFailed"
-        ? Ref.update(statsRef, (current) => ({
-            ...current,
-            stagesFailed: current.stagesFailed + 1
-          }))
-        : Effect.void
 
   const withDuration = (event: FlowEvent, line: string, closed: OpenStage | undefined) =>
     Effect.gen(function* () {
@@ -749,94 +799,52 @@ export const consumeTerminalEvents = Effect.fn("@llm4ts/runner/Terminal.consume"
   const consumer = yield* events.consume("terminal", (event) =>
     Effect.gen(function* () {
       const tagged = laneOfEvent(event)
-      if (tagged !== undefined && event._tag === "UsageProgress" && !lanes.has(tagged.lane)) {
+      const before = yield* Ref.get(run)
+      const lane = before.lanes.find((open) => open.id === tagged?.lane)
+      if (tagged !== undefined && event._tag === "UsageProgress" && lane === undefined) {
         // A call that ends after its story's row closed: nothing to show.
         return
       }
+      const now = yield* Clock.currentTimeMillis
+      yield* Ref.update(run, (state) => reduceTerminal(state, now, event))
+      // The line is about the stages open before the event: the one it closes included.
+      const open = tagged === undefined ? before.stages : (lane?.stages ?? [])
+      const closed = endsStage(event) ? open.at(-1) : undefined
+      const depth = endsStage(event) ? Math.max(0, open.length - 1) : open.length
+      const lineOf = withDuration(event, terminalLine(event, palette, verbosity), closed)
       if (tagged !== undefined) {
-        const now = yield* Clock.currentTimeMillis
-        const state =
-          lanes.get(tagged.lane) ??
-          ({
-            index: lanes.size,
-            depth: 0,
-            stages: [],
-            tools: 0,
-            executor: undefined,
-            startedAt: now,
-            tokens: emptyTally(),
-            inFlight: new Map(),
-            lastTool: undefined
-          } satisfies LaneState)
-        lanes.set(tagged.lane, state)
-        if (tagged.executor !== undefined) {
-          state.executor = tagged.executor
-        }
-        let closed: OpenStage | undefined
-        if (closesChild(event)) {
-          state.depth = Math.max(0, state.depth - 1)
-        }
-        const lineDepth = state.depth
-        if (event._tag === "StageStarted") {
-          state.depth += 1
-          state.stages = [...state.stages, { name: terminalSafe(event.stage), startedAt: now }]
-        } else if (closesChild(event)) {
-          closed = state.stages.at(-1)
-          state.stages = state.stages.slice(0, -1)
-          yield* countStage(event)
-        } else if (event._tag === "ToolUse") {
-          state.tools += 1
-          state.lastTool = { tool: terminalSafe(event.tool), at: now }
-        }
-        addTokens(state.tokens, event)
-        trackProgress(state.inFlight, event)
-        if (state.stages.length === 0 && closesChild(event)) {
-          lanes.delete(tagged.lane)
-        }
         if (rendersLanedEvent(verbosity, event)) {
-          const tag = palette.lane(state.index, `[${laneLabel(tagged.lane, state.executor)}]`)
-          const line = yield* withDuration(event, terminalLine(event, palette, verbosity), closed)
+          const label = laneLabel(tagged.lane, tagged.executor ?? lane?.executor)
+          const tag = palette.lane(lane?.index ?? before.lanes.length, `[${label}]`)
+          const line = yield* lineOf
           const prefix = yield* timestampPrefix
-          yield* surface.log(`${prefix}${tag} ${indentBlock(lineDepth, line)}`)
+          yield* surface.log(`${prefix}${tag} ${indentBlock(depth, line)}`)
         }
         yield* refreshStatus
         return
       }
-      if (event._tag === "TokensUsed" || event._tag === "UsageProgress") {
-        addTokens(runTokens, event)
-        trackProgress(runInFlight, event)
+      if (
+        event._tag === "TokensUsed" ||
+        event._tag === "UsageProgress" ||
+        event._tag === "StageStarted" ||
+        endsStage(event)
+      ) {
         yield* refreshStatus
-      }
-      const currentDepth = closesChild(event)
-        ? yield* Ref.updateAndGet(depth, (value) => Math.max(0, value - 1))
-        : yield* Ref.get(depth)
-      let closedStage: OpenStage | undefined
-      if (event._tag === "StageStarted") {
-        yield* Ref.update(depth, (value) => value + 1)
-        const active = terminalSafe(event.stage)
-        const startedAt = yield* Clock.currentTimeMillis
-        yield* Ref.update(stages, (current) => [...current, { name: active, startedAt }])
-        yield* refreshStatus
-      } else if (closesChild(event)) {
-        closedStage = (yield* Ref.get(stages)).at(-1)
-        yield* Ref.update(stages, (current) => current.slice(0, -1))
-        yield* refreshStatus
-        yield* countStage(event)
       }
       if (rendersEvent(verbosity, event)) {
-        const line = yield* withDuration(
-          event,
-          terminalLine(event, palette, verbosity),
-          closedStage
-        )
+        const line = yield* lineOf
         const prefix = yield* timestampPrefix
-        yield* surface.log(`${prefix}${indentBlock(currentDepth, line)}`)
+        yield* surface.log(`${prefix}${indentBlock(depth, line)}`)
       }
     })
   )
   // Elapsed time and "Running <tool>…" age between events too.
   yield* Effect.sleep("1 second").pipe(
-    Effect.andThen(Effect.suspend(() => (lanes.size === 0 ? Effect.void : refreshStatus))),
+    Effect.andThen(
+      Effect.flatMap(Ref.get(run), ({ lanes }) =>
+        lanes.length === 0 ? Effect.void : refreshStatus
+      )
+    ),
     Effect.forever,
     Effect.forkScoped
   )
@@ -844,5 +852,5 @@ export const consumeTerminalEvents = Effect.fn("@llm4ts/runner/Terminal.consume"
   // never printed; the hub already bounds the wait.
   const awaitDrained = (timeout?: Duration.Input): Effect.Effect<void> =>
     Effect.asVoid(consumer.caughtUp(timeout))
-  return { stats: Ref.get(statsRef), awaitDrained }
+  return { stats: Effect.map(Ref.get(run), ({ stats }) => stats), awaitDrained }
 })

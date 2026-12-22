@@ -6,11 +6,13 @@ import { classifyUsageLimit, isGeminiQuota } from "@llm4ts/core/UsageLimits"
 const now = DateTime.makeUnsafe("2026-06-04T12:27:00Z")
 
 describe("UsageLimits", () => {
-  it("types an exhausted quota relayed by pi or antigravity, not their rate limits", () => {
+  it("types an exhausted quota relayed by pi, omp or antigravity, not their rate limits", () => {
     for (const [provider, text] of [
       ["pi", "Codex error: The usage limit has been reached"],
       ["pi", "anthropic: You're out of extra usage"],
       ["pi", "Your credit balance is too low to access the Anthropic API"],
+      ["omp", "Codex error: The usage limit has been reached"],
+      ["omp", "anthropic: You're out of extra usage"],
       ["antigravity", "You have exceeded your current quota"]
     ] as const) {
       assert.strictEqual(
@@ -20,9 +22,11 @@ describe("UsageLimits", () => {
       )
     }
     assert.isUndefined(classifyUsageLimit("pi", "rate limited", now, "UTC"))
+    assert.isUndefined(classifyUsageLimit("omp", "rate limited", now, "UTC"))
     assert.isUndefined(classifyUsageLimit("antigravity", "rate limited", now, "UTC"))
-    // pi relays other providers; agy's own wording is not pi's.
+    // pi/omp relay other providers; agy's own wording is not theirs.
     assert.isUndefined(classifyUsageLimit("pi", "Individual quota reached.", now, "UTC"))
+    assert.isUndefined(classifyUsageLimit("omp", "Individual quota reached.", now, "UTC"))
     assert.isUndefined(classifyUsageLimit("pi", "503: engine is recovering", now, "UTC"))
   })
 

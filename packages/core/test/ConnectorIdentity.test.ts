@@ -30,6 +30,7 @@ describe("connector identity", () => {
         ["OpenCode", "opencode"],
         ["Codex", "codex"],
         ["Pi", "pi"],
+        ["Omp", "omp"],
         ["AntigravityCli", "antigravity-cli"],
         ["Grok", "grok"],
         ["Cursor", "cursor"],
@@ -54,6 +55,7 @@ describe("connector identity", () => {
       "opencode",
       "codex",
       "pi",
+      "omp",
       "antigravity-cli",
       "grok",
       "cursor"
@@ -67,7 +69,7 @@ describe("connector identity", () => {
     assert.isTrue(Object.isFrozen(cliConnectorIds))
     assert.isTrue(Object.isFrozen(connectorIds))
     assert.strictEqual(apiConnectorIds[0], ConnectorIds.OpenAI)
-    assert.strictEqual(connectorIds[14], ConnectorIds.Mock)
+    assert.strictEqual(connectorIds[15], ConnectorIds.Mock)
   })
 
   it("keeps every provider's default base URL and connector", () => {
@@ -106,6 +108,7 @@ describe("connector identity", () => {
         ["opencode", undefined, undefined],
         ["codex", undefined, undefined],
         ["pi", undefined, undefined],
+        ["omp", undefined, undefined],
         ["antigravity-cli", undefined, undefined],
         ["grok", undefined, undefined],
         ["cursor", undefined, undefined],

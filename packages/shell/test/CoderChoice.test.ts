@@ -8,6 +8,7 @@ describe("coder choices", () => {
       { token: "codex", executable: "codex" },
       { token: "gemini", executable: "gemini" },
       { token: "pi", executable: "pi" },
+      { token: "omp", executable: "omp" },
       { token: "agy", executable: "agy" },
       { token: "grok", executable: "grok" },
       { token: "cursor", executable: "cursor-agent" },

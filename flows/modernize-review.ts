@@ -40,7 +40,7 @@ import {
 } from "@llm4ts/runner"
 import { structuredAndPublish } from "@llm4ts/flow/Usage"
 import { FlowEvents, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
-import { judgeAllPrograms } from "@llm4ts/flow/ProgramJudge"
+import { inconclusive, judgeAllPrograms } from "@llm4ts/flow/ProgramJudge"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
 import { appendPackLesson, type Pack } from "@llm4ts/flow/Pack"
 import { Task } from "@llm4ts/flow/Plan"
@@ -308,7 +308,7 @@ const program = Effect.gen(function* () {
           "judge",
           Effect.gen(function* () {
             const programs = yield* specPrograms(target, pack.specsDir)
-            return yield* judgeAllPrograms({
+            const verdicts = yield* judgeAllPrograms({
               pack,
               judge: judge(context.reasoning, complianceDimensions),
               dimensions: complianceDimensions,
@@ -323,6 +323,15 @@ const program = Effect.gen(function* () {
                   .pipe(Effect.map((text) => text ?? "")),
               query: input.prompt
             })
+            const partial = inconclusive(verdicts.statuses)
+            if (partial.length > 0) {
+              yield* context.events.publish(
+                Info.make({
+                  message: `judge verdicts that are not a full pass: ${partial.join(", ")}`
+                })
+              )
+            }
+            return verdicts
           }).pipe(Effect.provideService(FlowEvents, context.events))
         )
 

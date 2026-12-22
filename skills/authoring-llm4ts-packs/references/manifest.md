@@ -32,7 +32,10 @@ as `key: value` lines until the first `## ` section.
   `- ignore: <field>,<field>` for verify's output comparison.
 - `## Coverage: <name>`: `files: <regex>` and `unit: <regex>` (first capture
   group is the unit). Every captured unit must appear in the traceability
-  matrix or the extract gate reports it uncovered.
+  matrix or the extract gate reports it uncovered. Optional
+  `required: captured` (ADR 0039) makes `modernize-verify` report the
+  rule's units as `unsupported` until a captured vector proves them. No
+  flow captures vectors yet: set it only when you supply them yourself.
 - `## Survey: <name>`: same shape; captured units are file-to-file
   dependency-graph edges for the survey phase.
 - `## Node: <kind>` (ADR 0030): `files:` regex over paths, `pattern:` regex

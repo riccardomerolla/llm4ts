@@ -125,7 +125,11 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   `LLM4TS_CONTEXT_BUDGET` (default 400_000). `truncations` reads back what this run shortened —
   flows append it to `provenance.json` — and `isolateTruncations` scopes a
   private log.
-- `@llm4ts/flow/ProgramJudge`: per-program spec-compliance judging.
+- `@llm4ts/flow/ProgramJudge`: per-program spec-compliance judging. Each
+  verdict carries a `VerdictStatus` (ADR 0039), stored with it and read back
+  by `storedStatus`.
+- `@llm4ts/flow/RuleUniverse`: the `rules.txt` format shared by the
+  modernize flows.
   `groupFiles` partitions changed files by the pack's per-program regex;
   `judgeAllPrograms` judges each program against only its slice of the diff
   (cached per program, resumable), judges the unassigned remainder once, and
@@ -354,6 +358,10 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   public pieces they read with.
 - `@llm4ts/runner/EventPresentation`: `eventPresentation`, one entry per
   event: the verbosity it prints at, its kind in a profile gap, its digest line.
+- `@llm4ts/runner/RunFold`: `makeRunFold`, the pure reducer from a run's
+  events to the state every view starts from (clock, open stages, lanes).
+  The terminal, the agent tree and `llm4ts profile` extend it, and each
+  states where it reads the events differently as `RunRules`.
 - `@llm4ts/runner/RunSummary`: `summarizeTree`, one sentence for a
   story-shaped run, and `plainProgressLine`, the progress sentence of a run
   with tasks and no stories ("plan written, 4 tasks", "task 2 of 4 done",

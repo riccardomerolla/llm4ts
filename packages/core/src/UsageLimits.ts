@@ -282,6 +282,7 @@ export const classifyUsageLimit = (
         : undefined
     }
     case "pi":
+    case "omp":
       return isRelayedQuota(text)
         ? UsageLimitError.make({
             provider,

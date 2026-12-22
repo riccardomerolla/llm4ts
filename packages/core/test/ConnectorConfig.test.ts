@@ -21,6 +21,7 @@ describe("toLlmConfig", () => {
         ["opencode", "OpenAI"],
         ["codex", "OpenAI"],
         ["pi", "OpenAI"],
+        ["omp", "OpenAI"],
         ["antigravity-cli", "OpenAI"],
         ["grok", "OpenAI"],
         ["cursor", "OpenAI"],
