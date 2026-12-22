@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.29.0
+
+### Changed
+
+- **Effect 4.2.1.** Every `effect` and `@effect/*` pin moves from 4.1.7 to
+  4.2.1 (`@effect/platform-node`, `@effect/platform-node-shared`,
+  `@effect/vitest`), still exact, peers included. A flow project that
+  installs its own `@llm4ts/*` packages must pin `effect` at 4.2.1 too.
+  Nothing changes for a flow run. In `llm4ts mcp`, JSON-RPC error responses
+  no longer carry Effect causes.
+
 ## 4.28.0
 
 ### Changed

@@ -35,7 +35,7 @@ const stateDir = "/repo/.llm4ts/epics/conto"
 const tracePath = "/repo/.llm4ts/trace-1790000000000.jsonl"
 const healthUrl = "http://127.0.0.1:1234/v1/models"
 /** What the MCP server hands a handler; these tools never stream preliminary results. */
-const context = { preliminary: () => Effect.void }
+const context = { preliminary: () => Effect.void, modelOutput: () => Effect.void }
 
 const story = (id: string): Story =>
   Story.make({

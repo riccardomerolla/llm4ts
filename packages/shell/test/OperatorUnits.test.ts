@@ -25,7 +25,7 @@ import type { RunSupervisorShape, StartRun } from "@llm4ts/shell/RunSupervisor"
  */
 
 const t0 = 1_790_000_000_000
-const context = { preliminary: () => Effect.void }
+const context = { preliminary: () => Effect.void, modelOutput: () => Effect.void }
 
 const config: OperatorConfig = {
   transport: { _tag: "stdio" },

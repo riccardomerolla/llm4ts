@@ -95,9 +95,9 @@
     "typescript"
   ],
   "peerDependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   }
 }

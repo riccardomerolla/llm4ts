@@ -49,16 +49,16 @@
     "typescript"
   ],
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
-    "@effect/platform-node-shared": "4.1.7",
+    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node-shared": "4.2.1",
     "@llm4ts/core": "workspace:*",
     "@llm4ts/flow": "workspace:*",
     "@llm4ts/runner": "workspace:*"
   },
   "peerDependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   }
 }

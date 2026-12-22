@@ -59,7 +59,7 @@
     "@temporalio/activity": "^1.26.0",
     "@temporalio/common": "^1.26.0",
     "@temporalio/workflow": "^1.26.0",
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@temporalio/activity": "1.28.0",
@@ -68,6 +68,6 @@
     "@temporalio/testing": "1.28.0",
     "@temporalio/worker": "1.28.0",
     "@temporalio/workflow": "1.28.0",
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   }
 }
