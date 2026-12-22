@@ -120,6 +120,8 @@ const git = (uncommitted: ReadonlyArray<string>): GitToolShape => ({
   branchExists: () => Effect.succeed(false),
   deleteBranch: () => Effect.void,
   isAncestor: () => Effect.succeed(true),
+  headBlobs: Effect.succeed({}),
+  resolveCommit: (revision) => Effect.succeed(revision),
   commitsAhead: () => Effect.succeed(0),
   merge: () => Effect.void
 })

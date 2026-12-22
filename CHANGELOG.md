@@ -2,6 +2,27 @@
 
 ## 4.29.0
 
+### Changed
+
+- `modernize-verify` notices what changed after judging (ADR 0039). A stored
+  verdict lists the files it covers, and a program whose code, spec,
+  scenarios or `decisions.md` differ from what the judge read is `unknown`,
+  with the paths in the report. A small follow-up diff no longer vouches for
+  code of the same program that was never judged. Verdicts stored by 4.28.0
+  list no files, so those programs must be judged once more.
+- The spec-compliance judge no longer reads the flows' own records under
+  `docs/modernization/`, its earlier verdicts among them, so an unchanged
+  program is no longer judged again on every run.
+- `@llm4ts/flow/ProgramJudge`: `lookupVerdict` replaces `storedStatus`, and
+  `storedVerdict` takes the files the verdict covers. `GitToolShape` gains
+  `headBlobs` and `resolveCommit`.
+
+### Added
+
+- `LLM4TS_JUDGE_BASE`, set per run: the commit `modernize-implement` and
+  `modernize-review` judge from. With the commit before the implementation, a
+  target that has already merged can be judged again.
+
 ### Fixed
 
 - A provider retry or a context compaction on an omp seat is shown as

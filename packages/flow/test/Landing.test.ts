@@ -127,6 +127,8 @@ const gitFor = (log: Ref.Ref<ReadonlyArray<string>>, scenario: Scenario): GitToo
     branchExists: (name) => Effect.succeed(name === "main"),
     deleteBranch: () => ok,
     isAncestor: () => Effect.succeed(!scenario.behind),
+    headBlobs: Effect.succeed({}),
+    resolveCommit: (revision) => Effect.succeed(revision),
     commitsAhead: () => Effect.succeed(0),
     merge: (branch, message) => record(`merge:${branch}:${message}`),
     mergeNoCommit: (branch) =>

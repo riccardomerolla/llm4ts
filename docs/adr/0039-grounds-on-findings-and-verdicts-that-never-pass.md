@@ -72,6 +72,19 @@ unknown`. `truncated` is forced when text was cut from the judged context,
    exercises prints `unexercised` and does not gate, as before, unless it
    requires a captured vector.
 
+8. **A verdict covers named files.** Each stored verdict lists the git blob
+   ids it holds for: the program's spec, scenarios and `decisions.md`, the
+   files in the judged diff, and files an earlier passing verdict covered
+   that have not changed since. Verify reports `unknown`, naming the paths,
+   when a covered file was edited, added or removed, committed or not, and
+   when a file that belongs to the program was never judged. The flows' own
+   records under `docs/modernization/` and `fixes/` are neither covered nor
+   judged.
+9. **The base of a judgment can be named.** `LLM4TS_JUDGE_BASE`, set per run,
+   is the commit `modernize-implement` and `modernize-review` judge from
+   instead of the default branch. Naming the commit before the
+   implementation gives an already merged target its diff back.
+
 ## Considered options
 
 - Reuse `ReviewIssue.confidence` with a three-level scale. Rejected: it
@@ -89,10 +102,15 @@ unknown`. `truncated` is forced when text was cut from the judged context,
 - A `modernize-verify` that was green on a truncated judge verdict or on
   vectors from a cut prompt turns red. So does every target judged before
   this change, until `modernize-implement` or `modernize-review` judges it
-  again. Judging needs the branch's diff, so this is done before the branch
-  merges.
-- Verify trusts the stored status. It does not check that the code is
-  unchanged since the judge read it.
+  again. A target that has already merged is judged with `LLM4TS_JUDGE_BASE`
+  (decision 9).
+- An edit to a program's code, spec, scenarios or `decisions.md` after
+  judging turns verify red until that program is judged again.
+- The unassigned pass answers for every file no program claims, Markdown
+  aside, although it read only the ones the diff contained: a scaffold file
+  the branch never touched is taken as given, and only a later edit to it
+  counts. When a branch has no such file to judge, no verdict is stored and
+  verify cannot tell.
 - Lens prompts change to state grounds; a harness change under ADR 0029,
   shipped with a light-fixture profile and a tuned-on model line.
 
@@ -105,3 +123,7 @@ captures vectors; and decision 7 settles unexercised rules, which the
 proposal left open. Decisions 4 to 7 are implemented by
 `specs/pending/verdict-statuses-never-pass.md`. Decisions 1 to 3 are
 accepted but not built; `specs/pending/finding-grounds.md` tracks them.
+
+Later the same day decisions 8 and 9 closed the two limits the first
+delivery left: verify trusted a verdict whatever had changed since, and a
+merged target could not be judged.

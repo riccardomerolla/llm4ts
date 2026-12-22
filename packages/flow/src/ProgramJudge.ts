@@ -6,7 +6,7 @@ import { makeEvaluator } from "@llm4ts/core/eval/Evaluator"
 import { judgeWithJudgment } from "@llm4ts/core/eval/Judge"
 import type { JudgmentShape } from "@llm4ts/core/judgment/Judgment"
 import { budget, capped, lostContext, trackTruncations, withShrink } from "./Context.ts"
-import { FlowLlmError, type FlowError } from "./FlowError.ts"
+import { FlowAborted, FlowLlmError, type FlowError } from "./FlowError.ts"
 import {
   FlowEvents,
   Info,
@@ -30,7 +30,9 @@ import { cachedValue, fingerprintOf, type CachedValueOptions } from "./ReviewCac
 
 /** One judged slice: its findings, and what the verdict is worth (ADR 0039). */
 export class ProgramVerdict extends ReviewResult.extend<ProgramVerdict>("ProgramVerdict")({
-  status: VerdictStatus
+  status: VerdictStatus,
+  /** What the verdict covers: blob id by path, so a later reader can tell it still holds. */
+  files: Schema.Record(Schema.String, Schema.String)
 }) {}
 
 /** Every slice's findings merged, with the status of each by label. */
@@ -43,6 +45,56 @@ export const unassignedLabel = "unassigned"
 
 /** The label of modernize-implement's estate-wide pass over the traceability index. */
 export const traceabilityLabel = "traceability"
+
+export type FileBlobs = Readonly<Record<string, string>>
+
+/** Where the modernize flows keep their own records; never implementation to judge. */
+const recordsDir = "docs/modernization/"
+
+const isRecord = (pack: Pack, path: string): boolean =>
+  path.startsWith(recordsDir) || path.startsWith(`${pack.specsDir}/fixes/`)
+
+const pick = (blobs: FileBlobs, keep: (path: string) => boolean): FileBlobs =>
+  Object.fromEntries(Object.entries(blobs).filter(([path]) => keep(path)))
+
+/** What `label` is judged against: its spec, the decisions overlay, and its scenarios. */
+const contractFiles = (pack: Pack, label: string, blobs: FileBlobs): FileBlobs => {
+  const feature = `/${label}.feature`.toLowerCase()
+  return pick(
+    blobs,
+    (path) =>
+      path === `${pack.specsDir}/${label}.md` ||
+      path === `${pack.specsDir}/decisions.md` ||
+      (path.startsWith(`${pack.featuresDir}/`) && path.toLowerCase().endsWith(feature))
+  )
+}
+
+/**
+ * The implementation a pass answers for. A program answers for every file its
+ * regex matches; the unassigned pass for every file no program claims, except
+ * Markdown, which no replay depends on.
+ */
+const implementationFiles = (
+  pack: Pack,
+  programs: ReadonlyArray<string>,
+  label: string,
+  blobs: FileBlobs
+): FileBlobs => {
+  if (label === traceabilityLabel) {
+    return {}
+  }
+  const isContract = (path: string): boolean =>
+    path.startsWith(`${pack.specsDir}/`) || path.startsWith(`${pack.featuresDir}/`)
+  const claims = programs.map((program) => pack.filesFor(program))
+  const own = pack.filesFor(label)
+  return pick(blobs, (path) =>
+    isRecord(pack, path) || isContract(path)
+      ? false
+      : label === unassignedLabel
+        ? !path.endsWith(".md") && !claims.some((regex) => regex.test(path))
+        : own.test(path)
+  )
+}
 
 export interface GroupedFiles {
   readonly byProgram: Readonly<Record<string, ReadonlyArray<string>>>
@@ -58,8 +110,10 @@ export interface GroupedFiles {
 export const groupFiles = (
   pack: Pack,
   programs: ReadonlyArray<string>,
-  changed: ReadonlyArray<string>
+  allChanged: ReadonlyArray<string>
 ): GroupedFiles => {
+  // The flows' own records would put a stored verdict in front of the next judge.
+  const changed = allChanged.filter((file) => !isRecord(pack, file))
   const byProgram = Object.fromEntries(
     programs.map((program) => {
       const matches = pack.filesFor(program)
@@ -219,13 +273,14 @@ const verdictPath = (gateDir: string, label: string): string => join(gateDir, `$
  * Evaluate one bounded judge call and store its verdict at
  * `gateDir/<label>.json`. The status is `truncated` whenever the call cut its
  * context, whatever the scores say: the findings stand, the pass does not.
- * An entry stored before statuses existed does not decode, so it is judged
- * again.
+ * An entry stored before statuses or file records existed does not decode, so
+ * it is judged again.
  */
 export const storedVerdict = <R>(
   options: Pick<ProgramJudgeOptions, "files" | "gateDir" | "dimensions">,
   label: string,
-  fingerprint: string,
+  fingerprint: ReadonlyArray<string>,
+  covered: FileBlobs,
   evaluate: Effect.Effect<EvalResult, FlowError, R>,
   cache: CachedValueOptions = {}
 ): Effect.Effect<ProgramVerdict, FlowError, R> =>
@@ -233,41 +288,123 @@ export const storedVerdict = <R>(
     options.files,
     verdictPath(options.gateDir, label),
     ProgramVerdict,
-    fingerprint,
+    fingerprintOf([
+      ...fingerprint,
+      ...Object.keys(covered)
+        .sort()
+        .map((path) => `${path}:${covered[path] ?? ""}`)
+    ]),
     trackTruncations(evaluate).pipe(
       Effect.map(({ value, recorded }) => {
         const result = issues(value, options.dimensions, label)
         return ProgramVerdict.make({
           issues: result.issues,
           summary: result.summary,
-          status: lostContext(recorded) ? "truncated" : result.isClean ? "pass" : "fail"
+          status: lostContext(recorded) ? "truncated" : result.isClean ? "pass" : "fail",
+          files: covered
         })
       })
     ),
     cache
   ).pipe(Effect.map((cached) => cached.value))
 
-const StoredStatus = Schema.fromJsonString(
-  Schema.Struct({ result: Schema.Struct({ status: VerdictStatus }) })
-)
+/** What the traceability pass covers, for `storedVerdict`. */
+export const traceabilityFiles = (pack: Pack, blobs: FileBlobs): FileBlobs =>
+  contractFiles(pack, traceabilityLabel, blobs)
 
-/**
- * The status stored for `label`: `undefined` when nothing was judged, and
- * `unknown` when the entry carries no readable status.
- */
-export const storedStatus = Effect.fn("@llm4ts/flow/ProgramJudge.storedStatus")(function* (
+const StoredEntry = Schema.fromJsonString(Schema.Struct({ result: ProgramVerdict }))
+
+const readVerdict = Effect.fn("@llm4ts/flow/ProgramJudge.readVerdict")(function* (
   files: PlainFileStoreShape,
   gateDir: string,
   label: string
-): Effect.fn.Return<VerdictStatus | undefined, FlowError> {
+): Effect.fn.Return<ProgramVerdict | "missing" | "unreadable", FlowError> {
   const contents = yield* files.read(verdictPath(gateDir, label))
   if (contents === undefined) {
+    return "missing"
+  }
+  return yield* Schema.decodeUnknownEffect(StoredEntry)(contents).pipe(
+    Effect.map((entry) => entry.result),
+    Effect.orElseSucceed(() => "unreadable" as const)
+  )
+})
+
+/**
+ * The files a judge can vouch for. It reads the diff of HEAD, so a file with
+ * uncommitted edits is left out: it was not judged as it is.
+ */
+export const committedFiles = (git: GitToolShape): Effect.Effect<FileBlobs, FlowError> =>
+  Effect.gen(function* () {
+    const dirty = new Set(yield* git.uncommittedFiles)
+    return pick(yield* git.headBlobs, (path) => !dirty.has(path))
+  })
+
+/** The files as they are now: what is committed, with uncommitted paths marked as such. */
+export const currentFiles = (git: GitToolShape): Effect.Effect<FileBlobs, FlowError> =>
+  Effect.gen(function* () {
+    const dirty = yield* git.uncommittedFiles
+    return {
+      ...(yield* git.headBlobs),
+      ...Object.fromEntries(dirty.map((path) => [path, "uncommitted"]))
+    }
+  })
+
+export interface VerdictLookup {
+  readonly files: PlainFileStoreShape
+  readonly gateDir: string
+  readonly pack: Pack
+  readonly programs: ReadonlyArray<string>
+  /** From `currentFiles`. */
+  readonly current: FileBlobs
+}
+
+export interface StoredVerdict {
+  /** `unknown` when the entry is unreadable, or does not cover the files as they are. */
+  readonly status: VerdictStatus
+  /** Paths the verdict does not cover: edited, added or removed since, or never judged. */
+  readonly uncovered: ReadonlyArray<string>
+}
+
+/** What is stored for `label`, checked against the current files; `undefined` when nothing is. */
+export const lookupVerdict = Effect.fn("@llm4ts/flow/ProgramJudge.lookupVerdict")(function* (
+  lookup: VerdictLookup,
+  label: string
+): Effect.fn.Return<StoredVerdict | undefined, FlowError> {
+  const { current, pack, programs } = lookup
+  const verdict = yield* readVerdict(lookup.files, lookup.gateDir, label)
+  if (verdict === "missing") {
     return undefined
   }
-  return yield* Schema.decodeUnknownEffect(StoredStatus)(contents).pipe(
-    Effect.map((entry): VerdictStatus => entry.result.status),
-    Effect.orElseSucceed((): VerdictStatus => "unknown")
-  )
+  if (verdict === "unreadable") {
+    return { status: "unknown", uncovered: [] }
+  }
+  const expected = {
+    ...contractFiles(pack, label, current),
+    ...implementationFiles(pack, programs, label, current)
+  }
+  const uncovered = [...new Set([...Object.keys(verdict.files), ...Object.keys(expected)])]
+    .filter((path) => verdict.files[path] !== current[path])
+    .sort()
+  return { status: uncovered.length > 0 ? "unknown" : verdict.status, uncovered }
+})
+
+/**
+ * The commit to judge from: the one `named` (LLM4TS_JUDGE_BASE), else the
+ * default branch. Naming the commit before the implementation is how a target
+ * that has already merged is judged again.
+ */
+export const judgeBase = Effect.fn("@llm4ts/flow/ProgramJudge.judgeBase")(function* (
+  git: GitToolShape,
+  named: string | undefined
+): Effect.fn.Return<string, FlowError> {
+  if (named === undefined) {
+    return yield* git.defaultBase
+  }
+  const commit = yield* git.resolveCommit(named)
+  if (commit === undefined) {
+    return yield* FlowAborted.make({ message: `LLM4TS_JUDGE_BASE names no commit: ${named}` })
+  }
+  return commit
 })
 
 /** The labels whose verdict neither passed nor failed, as `NAME status`. */
@@ -282,7 +419,8 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
   options: ProgramJudgeOptions,
   label: string,
   spec: string,
-  diff: string
+  diff: string,
+  covered: FileBlobs
 ): Effect.fn.Return<ProgramVerdict, FlowError, FlowEvents> {
   const events = yield* FlowEvents
   const rubric = rubricText(options.dimensions)
@@ -302,7 +440,8 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
   return yield* storedVerdict(
     options,
     label,
-    fingerprintOf([spec, diff, rubric, ...judgmentKey, ...budgetKey]),
+    [spec, diff, rubric, ...judgmentKey, ...budgetKey],
+    covered,
     events.publish(Info.make({ message: `judging ${label}` })).pipe(
       Effect.andThen(
         withShrink(`judge[${label}]`, (cap) =>
@@ -319,6 +458,30 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
       )
     )
   )
+})
+
+/**
+ * What a program's verdict may claim: its contract, the files in this diff,
+ * and files an earlier PASSING verdict covered that have not changed since. A
+ * file that matches the program but was in neither has never been judged, and
+ * leaving it out is what makes that visible to `lookupVerdict`.
+ */
+const coveredByProgram = Effect.fn("@llm4ts/flow/ProgramJudge.coveredByProgram")(function* (
+  options: ProgramJudgeOptions,
+  program: string,
+  inDiff: ReadonlyArray<string>,
+  blobs: FileBlobs
+): Effect.fn.Return<FileBlobs, FlowError> {
+  const previous = yield* readVerdict(options.files, options.gateDir, program)
+  const passed = typeof previous !== "string" && previous.status === "pass" ? previous.files : {}
+  const judged = new Set(inDiff)
+  return {
+    ...contractFiles(options.pack, program, blobs),
+    ...pick(
+      implementationFiles(options.pack, options.programs, program, blobs),
+      (path) => judged.has(path) || passed[path] === blobs[path]
+    )
+  }
 })
 
 /** Nothing to judge against: the stored verdict must say so rather than keep an older pass. */
@@ -341,7 +504,8 @@ const withoutSpec = (
           })
         ],
         summary: `judge:${program}`,
-        status: "unknown"
+        status: "unknown",
+        files: {}
       })
     )
   ).pipe(Effect.map((cached) => cached.value))
@@ -360,6 +524,8 @@ export const judgeAllPrograms = Effect.fn("@llm4ts/flow/ProgramJudge.judgeAll")(
   const active = options.programs.filter((program) => (byProgram[program] ?? []).length > 0)
   const untouched = options.programs.filter((program) => (byProgram[program] ?? []).length === 0)
 
+  const blobs = yield* committedFiles(options.git)
+
   const perProgram: Array<ProgramVerdict> = []
   const statuses: Record<string, VerdictStatus> = Object.fromEntries(
     untouched.map((program) => [program, "unknown"])
@@ -372,7 +538,13 @@ export const judgeAllPrograms = Effect.fn("@llm4ts/flow/ProgramJudge.judgeAll")(
     const verdict =
       spec.trim().length === 0
         ? yield* withoutSpec(options, program)
-        : yield* judgeSlice(options, program, spec, diff)
+        : yield* judgeSlice(
+            options,
+            program,
+            spec,
+            diff,
+            yield* coveredByProgram(options, program, byProgram[program] ?? [], blobs)
+          )
     perProgram.push(verdict)
     statuses[program] = verdict.status
   }
@@ -382,7 +554,13 @@ export const judgeAllPrograms = Effect.fn("@llm4ts/flow/ProgramJudge.judgeAll")(
     const specs = yield* Effect.forEach(options.programs, options.specFor).pipe(
       Effect.map((all) => all.join("\n\n"))
     )
-    const verdict = yield* judgeSlice(options, unassignedLabel, specs, diff)
+    const verdict = yield* judgeSlice(
+      options,
+      unassignedLabel,
+      specs,
+      diff,
+      implementationFiles(options.pack, options.programs, unassignedLabel, blobs)
+    )
     perProgram.push(verdict)
     statuses[unassignedLabel] = verdict.status
   }
