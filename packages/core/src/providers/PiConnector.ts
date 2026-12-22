@@ -210,7 +210,7 @@ export const parsePiAgentStreamLine = (
     // A provider retry and a context compaction pause the turn: the lane
     // says so instead of looking stuck (ADR 0033).
     case "auto_retry_start":
-      return [statusChunk("retrying", "start", jsonStringField(json, "errorMessage"))]
+      return [statusChunk("retrying", "start", jsonStringField(json, "errorMessage"), label)]
     case "auto_retry_end":
       return jsonBooleanField(json, "success") === false
         ? [
@@ -221,11 +221,11 @@ export const parsePiAgentStreamLine = (
               }
             })
           ]
-        : [statusChunk("retrying", "end")]
+        : [statusChunk("retrying", "end", undefined, label)]
     case "compaction_start":
-      return [statusChunk("compacting", "start")]
+      return [statusChunk("compacting", "start", undefined, label)]
     case "compaction_end":
-      return [statusChunk("compacting", "end")]
+      return [statusChunk("compacting", "end", undefined, label)]
     case "extension_error":
       return [
         LlmChunk.make({

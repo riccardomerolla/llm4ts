@@ -312,7 +312,7 @@ const runCommand = Command.make(
     coder: Flag.String("coder").pipe(
       Flag.optional,
       Flag.withDescription(
-        "Coding agent for this run (claude, codex, gemini, pi, …), forwarded as LLM4TS_CODER"
+        "Coding agent for this run (claude, codex, gemini, pi, omp, …), forwarded as LLM4TS_CODER"
       )
     ),
     set: Flag.String("set").pipe(

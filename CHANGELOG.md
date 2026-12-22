@@ -23,6 +23,14 @@
   `modernize-review` judge from. With the commit before the implementation, a
   target that has already merged can be judged again.
 
+### Fixed
+
+- A provider retry or a context compaction on an omp seat is shown as
+  `omp retry` or `omp compaction`; it read `pi retry` and `pi compaction`.
+  `statusChunk` takes the harness's name as an optional last argument.
+- The README, the install guide, the flow docs, the `--coder` help and two
+  skills list `omp` among the coding agents.
+
 ## 4.28.0
 
 ### Changed

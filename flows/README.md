@@ -135,7 +135,7 @@ llm4ts run implement --coder codex \
 ```
 
 `llm4ts config set LLM4TS_CODER=codex` makes that agent the default for every
-run. Accepted values are `claude`, `codex`, `gemini`, `pi`, `agy`, `grok`,
+run. Accepted values are `claude`, `codex`, `gemini`, `pi`, `omp`, `agy`, `grok`,
 `cursor`, and `opencode`. The inherited `LLM4ZIO_CODER` name is no longer read
 for migration.
 

@@ -54,7 +54,7 @@ The last line of the report is the coder llm4ts will drive. It defaults to
 settings file (`~/.config/llm4ts/config.env`):
 
 ```bash
-llm4ts config set LLM4TS_CODER=codex   # claude | codex | gemini | pi | agy | grok | cursor | opencode
+llm4ts config set LLM4TS_CODER=codex   # claude | codex | gemini | pi | omp | agy | grok | cursor | opencode
 ```
 
 `llm4ts run <flow> --coder <name>` chooses another agent for one run, and
