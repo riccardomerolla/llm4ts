@@ -37,6 +37,7 @@ same<
   | "OpenCode"
   | "Codex"
   | "Pi"
+  | "Omp"
   | "AntigravityCli"
   | "Grok"
   | "Cursor"
@@ -44,7 +45,15 @@ same<
 >(true)
 same<
   CliConnectorName,
-  "ClaudeCli" | "GeminiCli" | "OpenCode" | "Codex" | "Pi" | "AntigravityCli" | "Grok" | "Cursor"
+  | "ClaudeCli"
+  | "GeminiCli"
+  | "OpenCode"
+  | "Codex"
+  | "Pi"
+  | "Omp"
+  | "AntigravityCli"
+  | "Grok"
+  | "Cursor"
 >(true)
 same<
   ApiConnectorName,
@@ -62,6 +71,7 @@ same<
   | "gemini"
   | "gemini-cli"
   | "grok"
+  | "omp"
   | "opencode"
   | "pi"
 >(true)
@@ -83,7 +93,7 @@ same<(typeof coderNames)[number], CoderName>(true)
 same<(typeof apiProviderNames)[number], ApiProviderName>(true)
 same<
   (typeof offeredCoderNames)[number],
-  "claude" | "codex" | "gemini" | "pi" | "agy" | "grok" | "cursor" | "opencode"
+  "claude" | "codex" | "gemini" | "pi" | "omp" | "agy" | "grok" | "cursor" | "opencode"
 >(true)
 same<
   (typeof offeredApiProviderNames)[number],
@@ -104,6 +114,7 @@ describe("connector table", () => {
       "gemini",
       "gemini-cli",
       "grok",
+      "omp",
       "opencode",
       "pi"
     ])
@@ -144,6 +155,7 @@ describe("connector table", () => {
       "Codex",
       "GeminiCli",
       "Pi",
+      "Omp",
       "AntigravityCli",
       "Grok",
       "Cursor",
@@ -154,6 +166,7 @@ describe("connector table", () => {
       "codex",
       "gemini",
       "pi",
+      "omp",
       "agy",
       "grok",
       "cursor",
@@ -188,7 +201,7 @@ describe("connector table", () => {
     ])
     assert.deepStrictEqual(
       offeredCoders.map((name) => cliExecutable(name)),
-      ["claude", "codex", "gemini", "pi", "agy", "grok", "cursor-agent", "opencode"]
+      ["claude", "codex", "gemini", "pi", "omp", "agy", "grok", "cursor-agent", "opencode"]
     )
   })
 

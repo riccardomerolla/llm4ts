@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.28.0
+
+### Added
+
+- **Omp (Oh My Pi) connector.** `LLM4TS_CODER=omp`, `LLM4TS_REASONER=omp`, a
+  roster entry or the runner's `omp` preset runs the `omp` CLI, checked
+  against omp 19.8.4. Prompts go over stdin; text, tool calls, token usage,
+  retries and compactions are read from `--mode json`; an exhausted quota
+  omp relays is a `UsageLimitError`. Effort maps to `--thinking`, and an
+  isolated seat adds `--no-extensions --no-skills --no-rules
+--no-context-files`.
+- A read-only omp seat runs with `--no-tools --tools read,grep,glob` and a
+  toolless one with `--no-tools` (ADR 0010, amended). Both need omp 19.2.0 or
+  newer and are refused, before the first turn, on anything older, where
+  `--no-tools` leaves the user's MCP tools available.
+- `makeOmpConnector`, `ompExtraArgs`, `ompReadOnlyTools`, `ompReadOnlyFloor`,
+  `ompReadOnlyProblem` and `parseOmpStreamLine` are exported from `@llm4ts/core/providers/OmpConnector`.
+
 ## 4.27.0
 
 ### Changed

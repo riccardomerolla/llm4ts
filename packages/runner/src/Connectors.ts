@@ -50,6 +50,10 @@ export const pi = CliConnectorConfig.make({
   connectorId: ConnectorIds.Pi
 })
 
+export const omp = CliConnectorConfig.make({
+  connectorId: ConnectorIds.Omp
+})
+
 // No `mode`: under `accept-edits` a headless agy denies every shell command
 // (nobody is there to approve it), so a coder could not run a test. Its
 // default mode reviews commands itself.
@@ -113,6 +117,7 @@ const presets: { readonly [K in ConnectorName]: ConnectorConfigOf<K> } = {
   OpenCode: opencode,
   Codex: codex,
   Pi: pi,
+  Omp: omp,
   AntigravityCli: antigravity,
   Grok: grok,
   Cursor: cursor,
