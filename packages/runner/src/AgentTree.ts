@@ -7,6 +7,7 @@ import {
   FlowEvent,
   cloneName,
   laneClosed,
+  laneOf,
   laneOpened,
   type LaneKind
 } from "@llm4ts/flow/FlowEvents"
@@ -14,35 +15,35 @@ import type { TraceLine } from "@llm4ts/flow/FlowRecorder"
 import { estimateCostUsd } from "@llm4ts/flow/PriceList"
 import { settingValue } from "@llm4ts/flow/Settings"
 import { clock, dollars, elapsed, formatCount } from "./Format.ts"
+import {
+  announcedLanes,
+  makeRunFold,
+  type RunInput,
+  type RunLane,
+  type RunState
+} from "./RunFold.ts"
 
 /**
  * The agent tree (ADR 0022): a full-screen view of a running or finished
  * flow — the orchestrator, the judgment layer, the story lanes on the
  * executor roster, the judge seat and a session log.
  *
- * Pure: `reduceTree` folds what a run published into a `TreeState`, and
- * `renderTree` draws that state at a width. Where the inputs come from (the
+ * Pure: `reduceTree` folds what a run published into a `TreeState` (the shared
+ * run state of `RunFold` plus what only this view shows), and `renderTree` draws that state at a width. Where the inputs come from (the
  * event hub of a live run, or a trace file) is the host's business, so a live
  * view, a finished run and a replay are the same fold.
  */
 
-export type TreeInput =
-  | { readonly _tag: "Event"; readonly at: number; readonly event: FlowEvent }
-  | { readonly _tag: "RunEnded"; readonly at: number; readonly outcome: string }
-  /** The clock moved: a live view's timers run between events. */
-  | { readonly _tag: "Tick"; readonly at: number }
+export type TreeInput = RunInput
 
 export type LaneStatus = "running" | "done" | "failed"
 
 export type { LaneKind }
 
-export interface TreeLane {
-  readonly id: string
+export interface TreeLane extends RunLane<string> {
   readonly kind: LaneKind
   /** The lane's open stages below `story <id>`, innermost last. */
   readonly stages: ReadonlyArray<string>
-  readonly executor: string | undefined
-  readonly startedAt: number
   readonly status: LaneStatus
   readonly lastTool: string | undefined
   /** The lane's most recent tool calls, oldest first, for the expanded view. */
@@ -215,17 +216,11 @@ export interface TreeJudgment {
   readonly decision: string
 }
 
-export interface TreeState {
+export interface TreeState extends RunState<string, TreeLane> {
   readonly title: string
   readonly action: string | undefined
   /** The board's stories, in plan order; lanes not on it are added after. */
   readonly stories: ReadonlyArray<TreeStory>
-  readonly startedAt: number | undefined
-  readonly now: number | undefined
-  /** Run-wide open stages, innermost last. */
-  readonly stages: ReadonlyArray<string>
-  /** Lanes in the order they started. */
-  readonly lanes: ReadonlyArray<TreeLane>
   /** Executors in the order the run first named them. */
   readonly executors: ReadonlyArray<string>
   readonly leases: ReadonlyArray<TreeLease>
@@ -418,11 +413,42 @@ const issueCount = (issues: number): string => `${issues} issue${issues === 1 ? 
 const verdictWords = (verdict: TreeVerdict): string =>
   verdict.cleared ? "cleared" : issueCount(verdict.issues)
 
+const foldRun = makeRunFold<string, TreeLane>({
+  ...announcedLanes<string, TreeLane>({
+    fresh: ({ kind }, base) => ({
+      ...base,
+      kind,
+      status: "running",
+      lastTool: undefined,
+      tools: [],
+      tokens: 0,
+      costUsd: 0,
+      lastEventAt: base.startedAt,
+      activity: undefined,
+      turns: [],
+      gatesMs: 0,
+      running: [],
+      clone: undefined,
+      tasks: [],
+      task: undefined,
+      children: [],
+      pause: undefined,
+      taskCoders: [],
+      report: undefined,
+      turn: undefined
+    }),
+    over: (lane, status) => ({ ...lane, stages: [], running: [], status })
+  }),
+  // A lane's own stage is the lane, not one of its stages.
+  stage: (event) => (laneOpened(event) === undefined ? event.stage : undefined),
+  close: (stages, event) => (event._tag === "Aborted" ? stages : withoutLast(stages, event.stage))
+})
+
+/** What only the tree shows of an event, on the run state that already folded it. */
 const reduceEvent = (state: TreeState, at: number, event: FlowEvent): TreeState => {
+  const tagged = laneOf(event)
   const lane =
-    "lane" in event && event.lane !== undefined
-      ? state.lanes.find((candidate) => candidate.id === event.lane)
-      : undefined
+    tagged === undefined ? undefined : state.lanes.find((candidate) => candidate.id === tagged.lane)
   const executor = "executor" in event ? event.executor : undefined
   const named =
     executor === undefined || state.executors.includes(executor)
@@ -432,87 +458,20 @@ const reduceEvent = (state: TreeState, at: number, event: FlowEvent): TreeState 
     lane === undefined
       ? named
       : {
-          ...updateLane(named, lane.id, (open) => ({
-            ...open,
-            lastEventAt: at,
-            ...(executor !== undefined && open.executor !== executor ? { executor } : {})
-          })),
+          ...updateLane(named, lane.id, (open) => ({ ...open, lastEventAt: at })),
           lastChanged: lane.id
         }
   switch (event._tag) {
-    case "StageStarted": {
-      const opened = laneOpened(event)
-      if (opened !== undefined) {
-        const { id: story, kind } = opened
-        const fresh: TreeLane = {
-          id: story,
-          kind,
-          stages: [],
-          executor: event.executor,
-          startedAt: at,
-          status: "running",
-          lastTool: undefined,
-          tools: [],
-          tokens: 0,
-          costUsd: 0,
-          lastEventAt: at,
-          activity: undefined,
-          turns: [],
-          gatesMs: 0,
-          running: [],
-          clone: undefined,
-          tasks: [],
-          task: undefined,
-          children: [],
-          pause: undefined,
-          taskCoders: [],
-          report: undefined,
-          turn: undefined
-        }
-        return {
-          ...current,
-          lanes: [...current.lanes.filter((open) => open.id !== story), fresh],
-          lastChanged: story
-        }
-      }
-      if (lane !== undefined) {
-        return updateLane(current, lane.id, (open) => ({
-          ...open,
-          stages: [...open.stages, event.stage]
-        }))
-      }
-      // A lane that is not a story's (a task run aside, ADR 0034) is not the run's either.
-      return event.lane === undefined
-        ? { ...current, stages: [...current.stages, event.stage] }
-        : current
-    }
     case "StageCompleted":
-    case "StageFailed": {
-      if (lane !== undefined && laneClosed(event)?.kind === lane.kind) {
-        const status: LaneStatus = event._tag === "StageFailed" ? "failed" : "done"
-        const closed = updateLane(current, lane.id, (open) => ({
-          ...open,
-          stages: [],
-          running: [],
-          status
-        }))
-        return logged(closed, {
-          at,
-          source: "lane",
-          who: lane.id,
-          what: event._tag === "StageFailed" ? `failed · ${event.message}` : "done"
-        })
-      }
-      if (lane !== undefined) {
-        return updateLane(current, lane.id, (open) => ({
-          ...open,
-          stages: withoutLast(open.stages, event.stage)
-        }))
-      }
-      return event.lane === undefined
-        ? { ...current, stages: withoutLast(current.stages, event.stage) }
+    case "StageFailed":
+      return lane !== undefined && laneClosed(event)?.kind === lane.kind
+        ? logged(current, {
+            at,
+            source: "lane",
+            who: lane.id,
+            what: event._tag === "StageFailed" ? `failed · ${event.message}` : "done"
+          })
         : current
-    }
     case "Info": {
       // A story's own milestones are `story <id>: …` (resuming, merged,
       // skipped); its other chatter stays in the expanded lane.
@@ -866,18 +825,14 @@ const reduceEvent = (state: TreeState, at: number, event: FlowEvent): TreeState 
 }
 
 export const reduceTree = (state: TreeState, input: TreeInput): TreeState => {
-  const timed: TreeState = {
-    ...state,
-    startedAt: state.startedAt ?? input.at,
-    now: Math.max(state.now ?? input.at, input.at)
-  }
+  const folded = foldRun(state, input)
   switch (input._tag) {
     case "Event":
-      return reduceEvent(timed, input.at, input.event)
+      return reduceEvent(folded, input.at, input.event)
     case "RunEnded":
-      return { ...timed, ended: input.outcome }
+      return { ...folded, ended: input.outcome }
     case "Tick":
-      return timed
+      return folded
   }
 }
 

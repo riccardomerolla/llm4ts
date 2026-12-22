@@ -204,6 +204,11 @@ rather than the event, and opens a lane on any laned event, so moving it onto
 the tree would change what it prints. Golden tests over three traces now pin
 what each run view prints (`RunViews.golden.test.ts` in runner and shell).
 
+Taken up again after all (issue #85): `RunFold.ts` in runner holds the part the
+three views share, the clock, the open stages and the lane lifecycle. The
+differences listed above stay, as each view's `RunRules` or its own facts, so
+what they print did not change.
+
 ## Phase 3, unit 14: the smaller deepening (2026-11-13)
 
 The plain path did not become a roster of one. That would add
