@@ -13,8 +13,10 @@
   verdict lists the files it covers, and a program whose code, spec,
   scenarios or `decisions.md` differ from what the judge read is `unknown`,
   with the paths in the report. A small follow-up diff no longer vouches for
-  code of the same program that was never judged. Verdicts stored by 4.28.0
-  list no files, so those programs must be judged once more.
+  code of the same program that was never judged.
+- **Judge programs judged with 4.28.0 once more.** Verdicts stored by that
+  version list no files, so `modernize-verify` reads them as `unknown` until
+  `modernize-implement` or `modernize-review` has judged those programs again.
 - The spec-compliance judge no longer reads the flows' own records under
   `docs/modernization/`, its earlier verdicts among them, so an unchanged
   program is no longer judged again on every run.
