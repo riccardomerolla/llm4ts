@@ -1,5 +1,42 @@
 # Changelog
 
+## 4.28.0
+
+### Changed
+
+- `modernize-verify` no longer passes on a partial verdict (ADR 0039). Every
+  program and rule gets a status, `pass`, `fail`, `truncated`, `unsupported`
+  or `unknown`, and only `pass` counts as a pass. The spec-compliance judge's
+  status is stored with its verdict under `docs/modernization/gate/`, and
+  verify reads it.
+- **Judge existing targets again.** Verdicts stored by an earlier version
+  have no status and read as `unknown`, so `modernize-verify` fails until
+  `modernize-implement` or `modernize-review` has judged the branch again.
+  Judging reads the branch diff, so do it before the target branch merges: a
+  target that has already merged has no diff left to judge and stays red.
+- The rule table of `equivalence.md` uses the new status words instead of
+  `proven (…)`, `FAILING` and `UNEXERCISED`. A rule without vectors is still
+  listed and still does not fail the run.
+- Rules waived by a decision no longer appear as unexercised in the report.
+
+### Added
+
+- `required: captured` on a pack's `## Coverage:` rule: a generated vector
+  no longer proves its units. No shipped kit sets it.
+- **Omp (Oh My Pi) connector.** `LLM4TS_CODER=omp`, `LLM4TS_REASONER=omp`, a
+  roster entry or the runner's `omp` preset runs the `omp` CLI, checked
+  against omp 19.8.4. Prompts go over stdin; text, tool calls, token usage,
+  retries and compactions are read from `--mode json`; an exhausted quota
+  omp relays is a `UsageLimitError`. Effort maps to `--thinking`, and an
+  isolated seat adds `--no-extensions --no-skills --no-rules
+--no-context-files`.
+- A read-only omp seat runs with `--no-tools --tools read,grep,glob` and a
+  toolless one with `--no-tools` (ADR 0010, amended). Both need omp 19.2.0 or
+  newer and are refused, before the first turn, on anything older, where
+  `--no-tools` leaves the user's MCP tools available.
+- `makeOmpConnector`, `ompExtraArgs`, `ompReadOnlyTools`, `ompReadOnlyFloor`,
+  `ompReadOnlyProblem` and `parseOmpStreamLine` are exported from `@llm4ts/core/providers/OmpConnector`.
+
 ## 4.27.0
 
 ### Changed

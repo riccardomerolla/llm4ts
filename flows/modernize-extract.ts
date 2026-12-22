@@ -56,6 +56,7 @@ import {
 import { loadPatternCards, matchingPatternCards } from "@llm4ts/flow/Patterns"
 import { legacySourceWorkspaceLimits, workspaceLimitsFromEnv } from "@llm4ts/flow/Workspace"
 import { ReviewIssue } from "@llm4ts/flow/Review"
+import { renderRuleUniverse } from "@llm4ts/flow/RuleUniverse"
 import {
   coverageReport,
   coverageUnits,
@@ -359,9 +360,9 @@ const program = Effect.gen(function* () {
 
         const writeRules = Effect.gen(function* () {
           const unitsByRule = yield* coverageUnits(repo, pack.coverage)
-          const allUnits = [...new Set(Object.values(unitsByRule).flat())].sort()
-          if (allUnits.length > 0) {
-            yield* files.writeAtomic(join(modDirAbs, "rules.txt"), allUnits.join("\n") + "\n")
+          const universe = renderRuleUniverse(pack.coverage, unitsByRule)
+          if (universe !== undefined) {
+            yield* files.writeAtomic(join(modDirAbs, "rules.txt"), universe)
           }
         })
 

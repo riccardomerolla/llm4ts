@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { PersistenceError, PlanParseError, type FlowError } from "./FlowError.ts"
 import type { PlainFileStoreShape } from "./Persistence.ts"
+import { VerdictStatus } from "./ReviewModel.ts"
 
 export class Provenance extends Schema.Class<Provenance>("Provenance")({
   schema: Schema.Int,
@@ -13,6 +14,8 @@ export class Provenance extends Schema.Class<Provenance>("Provenance")({
   specs: Schema.Record(Schema.String, Schema.String),
   gateVerdicts: Schema.Record(Schema.String, Schema.String),
   equivalenceReport: Schema.optionalKey(Schema.String),
+  /** What modernize-verify concluded per program (ADR 0039); absent until it ran. */
+  verdictStatuses: Schema.optionalKey(Schema.Record(Schema.String, VerdictStatus)),
   fixSpecs: Schema.Array(Schema.String),
   // Context truncations recorded while producing this evidence
   // (Context.renderTruncation strings). A gate verdict rendered on a

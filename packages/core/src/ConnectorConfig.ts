@@ -91,7 +91,7 @@ export class CliConnectorConfig extends Schema.TaggedClass<CliConnectorConfig>()
     // (structured/reasoning calls), which has no tool-loop continuation, so
     // a model that reaches for a tool mid-turn resolves with no text
     // instead of an error. Connector families that don't build a
-    // `noTools`-aware argv (only PiConnector does today) ignore this field
+    // `noTools`-aware argv (PiConnector and OmpConnector today) ignore this field
     // and fall back to their `readOnly` behavior.
     noTools: Schema.Boolean.pipe(Schema.withConstructorDefault(Effect.succeed(false))),
     /** Reasoning effort to ask of the harness (ADR 0029); absent keeps its default. */

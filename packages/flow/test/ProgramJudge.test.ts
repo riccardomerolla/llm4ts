@@ -9,6 +9,7 @@ import {
   type Evaluator
 } from "@llm4ts/core/eval/Eval"
 import { makeEvaluator } from "@llm4ts/core/eval/Evaluator"
+import { defaultContextBudget } from "@llm4ts/flow/Context"
 import { FlowEvents, makeCollectingFlowEvents } from "@llm4ts/flow/FlowEvents"
 import type { GitToolShape } from "@llm4ts/flow/GitTool"
 import { loadPack, type Pack } from "@llm4ts/flow/Pack"
@@ -18,6 +19,7 @@ import {
   judgeAllPrograms,
   unimplemented,
   withJudgment,
+  storedStatus,
   type ProgramJudgeOptions
 } from "@llm4ts/flow/ProgramJudge"
 import { makeMemoryWorkspace } from "@llm4ts/flow/Workspace"
@@ -351,6 +353,103 @@ describe("ProgramJudge.judgeAllPrograms", () => {
       )
       assert.deepStrictEqual(second, first)
       assert.strictEqual((yield* Ref.get(calls)).length, 1)
+    })
+  )
+})
+
+describe("ProgramJudge statuses", () => {
+  const judged = (result: EvalResult, spec: string, seed: Readonly<Record<string, string>> = {}) =>
+    Effect.gen(function* () {
+      const events = yield* makeCollectingFlowEvents
+      const { store: files } = yield* makeMemoryPlainFileStore(seed)
+      const { judge, calls } = yield* recordingJudge(result)
+      const options = yield* makeOptions({
+        pack: yield* testPack("src/<NAME>\\.java"),
+        judge,
+        files,
+        git: fakeGit(["src/Payroll.java"], () => "diff"),
+        programs: ["Payroll", "Ledger"],
+        specFor: () => Effect.succeed(spec)
+      })
+      const run = judgeAllPrograms(options).pipe(Effect.provideService(FlowEvents, events))
+      return { run, files, calls }
+    })
+
+  it.effect("stores pass and fail, and calls a skipped program unknown", () =>
+    Effect.gen(function* () {
+      const green = yield* judged(fullMarks, "spec")
+      assert.deepStrictEqual((yield* green.run).statuses, { Payroll: "pass", Ledger: "unknown" })
+      assert.strictEqual(yield* storedStatus(green.files, "gate", "Payroll"), "pass")
+      assert.isUndefined(yield* storedStatus(green.files, "gate", "Ledger"))
+      const red = yield* judged(subBar, "spec")
+      assert.strictEqual((yield* red.run).statuses["Payroll"], "fail")
+    })
+  )
+
+  it.effect("forces truncated on a capped spec, keeps the findings, and remembers it", () =>
+    Effect.gen(function* () {
+      const huge = "x".repeat(defaultContextBudget + 1)
+      const green = yield* judged(fullMarks, huge)
+      assert.strictEqual((yield* green.run).statuses["Payroll"], "truncated")
+      // The reused verdict made no call, so nothing was truncated this time.
+      assert.strictEqual((yield* green.run).statuses["Payroll"], "truncated")
+      assert.lengthOf(yield* Ref.get(green.calls), 1)
+      const red = yield* judged(subBar, huge)
+      const verdicts = yield* red.run
+      assert.strictEqual(verdicts.statuses["Payroll"], "truncated")
+      assert.include(
+        verdicts.issues.map((issue) => issue.title),
+        "judge[Payroll]: completeness scored 1"
+      )
+    })
+  )
+
+  it.effect("judges a truncated program again once the budget fits it", () =>
+    Effect.gen(function* () {
+      const run = yield* judged(fullMarks, "x".repeat(500))
+      const withBudget = (value: string) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const previous = process.env.LLM4TS_CONTEXT_BUDGET
+            process.env.LLM4TS_CONTEXT_BUDGET = value
+            return previous
+          }),
+          () => run.run,
+          (previous) =>
+            Effect.sync(() => {
+              if (previous === undefined) delete process.env.LLM4TS_CONTEXT_BUDGET
+              else process.env.LLM4TS_CONTEXT_BUDGET = previous
+            })
+        )
+      assert.strictEqual((yield* withBudget("100")).statuses["Payroll"], "truncated")
+      assert.strictEqual((yield* withBudget("1000")).statuses["Payroll"], "pass")
+      assert.strictEqual((yield* withBudget("2000")).statuses["Payroll"], "pass")
+      assert.lengthOf(yield* Ref.get(run.calls), 2)
+    })
+  )
+
+  it.effect("reads an entry without a status as unknown and judges it again", () =>
+    Effect.gen(function* () {
+      const first = yield* judged(fullMarks, "spec")
+      yield* first.run
+      const stored = (yield* first.files.read("gate/Payroll.json")) ?? ""
+      const old = stored.replace(',"status":"pass"', "")
+      assert.notStrictEqual(old, stored)
+      const second = yield* judged(fullMarks, "spec", { "gate/Payroll.json": old })
+      assert.strictEqual(yield* storedStatus(second.files, "gate", "Payroll"), "unknown")
+      yield* second.run
+      assert.lengthOf(yield* Ref.get(second.calls), 1)
+      assert.strictEqual(yield* storedStatus(second.files, "gate", "Payroll"), "pass")
+    })
+  )
+
+  it.effect("does not judge an empty spec", () =>
+    Effect.gen(function* () {
+      const blank = yield* judged(fullMarks, "  ")
+      const verdicts = yield* blank.run
+      assert.strictEqual(verdicts.statuses["Payroll"], "unknown")
+      assert.isFalse(verdicts.isClean)
+      assert.lengthOf(yield* Ref.get(blank.calls), 0)
     })
   )
 })

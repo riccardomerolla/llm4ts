@@ -1,6 +1,6 @@
 {
   "name": "@llm4ts/runner",
-  "version": "4.27.0",
+  "version": "4.28.0",
   "description": "Node runner, CLI, terminal, and MCP composition for llm4ts",
   "license": "MIT",
   "type": "module",
@@ -39,6 +39,7 @@
     "./NodeWriterLock": "./dist/NodeWriterLock.js",
     "./Packs": "./dist/Packs.js",
     "./PiModels": "./dist/PiModels.js",
+    "./RunFold": "./dist/RunFold.js",
     "./RunSummary": "./dist/RunSummary.js",
     "./Terminal": "./dist/Terminal.js",
     "./TerminalInteraction": "./dist/TerminalInteraction.js",

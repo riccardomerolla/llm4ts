@@ -1,6 +1,6 @@
 # ADR 0039: Grounds On Findings, And Verdicts That Never Aggregate To Pass
 
-Status: Proposed · Date: 2026-10-12 · Extends ADR 0027, ADR 0012, ADR 0017
+Status: Accepted (amended 2026-12-22) · Date: 2026-10-12 · Extends ADR 0027, ADR 0012, ADR 0017
 
 ## Context
 
@@ -17,8 +17,7 @@ that field says the visibility is the whole reason truncation is allowed;
 but the verdict rendered on the capped spec still counts as a verdict, and a
 green `modernize-verify` run can rest on it. A coverage rule is satisfied by
 any passing vector, so a `generated` vector (`Equiv.ts`) can close a rule
-that needed a `captured` one; ADR 0012 forbids exactly that for the bank
-conversion, by rule rather than by type.
+that needed a `captured` one, and a pack has no way to say so.
 
 rea's evidence model (`docs/research/rea-gap-analysis.md`, section 1.4)
 grades every record `observed`, `derived` or `inferred`, and its completion
@@ -48,15 +47,30 @@ human`, both optional with no default so old results decode unchanged.
    scored.
 4. **Five verdict statuses.** `ProgramJudge` results and `modernize-verify`
    rule verdicts gain `status: pass | fail | truncated | unsupported |
-unknown`. `truncated` is forced when the judged context carries a
-   truncation; `unsupported` when a coverage rule declares `required:
-captured` in its pack section and no captured vector exercised it;
-   `unknown` when the judge or the comparison did not run. Only `pass`
-   aggregates to pass; the report prints every other status by name and
-   `modernize-verify` exits non-zero on any of them, as it does on `fail`.
-5. **Packs opt in to `required`.** A `## Coverage:` rule without `required`
-   keeps today's meaning. The bank packs under `kits/` set `required:
-captured` where ADR 0012 already demands it.
+unknown`. `truncated` is forced when text was cut from the judged context,
+   whatever the findings say; `unsupported` when a coverage rule declares
+   `required: captured` and no captured vector exercised it; `unknown` when
+   the judge or the comparison did not run. Only `pass` aggregates to pass;
+   the report prints every other status by name and `modernize-verify` exits
+   non-zero on any of them, as it does on `fail`.
+5. **The judge's status travels to verify.** `modernize-verify` runs no
+   judge: `modernize-implement` and `modernize-review` do. They store the
+   status with the cached verdict under `docs/modernization/gate/`, and
+   verify reads it per program, plus the unassigned and traceability passes
+   when those were judged. A verdict that is missing, or stored before this
+   ADR, is `unknown`. Verify also marks a program `truncated` when its
+   vectors were generated from a cut prompt, a fact kept on the vectors
+   themselves so a resumed run still knows it.
+6. **Packs opt in to `required`, and no shipped kit does yet.** A
+   `## Coverage:` rule without `required` keeps today's meaning. The target
+   side cannot see which rule captured a unit, so the legacy side lists the
+   units under `# requires captured` in `rules.txt`; verify refuses a pack
+   that requires captured vectors when that section is missing. No flow
+   produces captured vectors, so a kit that set the key would stay red until
+   somebody supplied them by hand.
+7. **An unexercised rule is reported, not failed.** A rule no vector
+   exercises prints `unexercised` and does not gate, as before, unless it
+   requires a captured vector.
 
 ## Considered options
 
@@ -72,9 +86,22 @@ captured` where ADR 0012 already demands it.
 
 ## Consequences
 
-- Behavior divergence from llm4zio v4.2.0: a `modernize-verify` that was
-  green on a truncated judge or a generated vector turns `truncated` or
-  `unsupported`. Recorded in `docs/parity.md`; existing approved packs are
-  re-verified once with the report line before any pack sets `required`.
+- A `modernize-verify` that was green on a truncated judge verdict or on
+  vectors from a cut prompt turns red. So does every target judged before
+  this change, until `modernize-implement` or `modernize-review` judges it
+  again. Judging needs the branch's diff, so this is done before the branch
+  merges.
+- Verify trusts the stored status. It does not check that the code is
+  unchanged since the judge read it.
 - Lens prompts change to state grounds; a harness change under ADR 0029,
   shipped with a light-fixture profile and a tuned-on model line.
+
+## Amendment (2026-12-22)
+
+Accepted with three changes to the proposal: decision 5 is new, because the
+proposal assumed verify ran the judge; the kits no longer set
+`required: captured`, because ADR 0012 does not ask for it and nothing
+captures vectors; and decision 7 settles unexercised rules, which the
+proposal left open. Decisions 4 to 7 are implemented by
+`specs/pending/verdict-statuses-never-pass.md`. Decisions 1 to 3 are
+accepted but not built; `specs/pending/finding-grounds.md` tracks them.

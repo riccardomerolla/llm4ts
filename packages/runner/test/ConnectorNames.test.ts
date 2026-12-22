@@ -14,6 +14,7 @@ describe("connector names", () => {
       "gemini",
       "gemini-cli",
       "grok",
+      "omp",
       "opencode",
       "pi"
     ])
@@ -31,6 +32,7 @@ describe("connector names", () => {
         "gemini-cli",
         "gemini-cli",
         "grok",
+        "omp",
         "opencode",
         "pi"
       ]

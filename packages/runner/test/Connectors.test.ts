@@ -25,6 +25,7 @@ import {
   lmStudio,
   mock,
   ollama,
+  omp,
   openAI,
   opencode,
   pi,
@@ -49,6 +50,7 @@ describe("runner connector presets", () => {
     })
     assert.strictEqual(gemini.connectorId.value, "gemini-cli")
     assert.strictEqual(pi.connectorId.value, "pi")
+    assert.strictEqual(omp.connectorId.value, "omp")
     // No mode: `accept-edits` denies a headless agy its shell commands.
     assert.deepStrictEqual(antigravity.flags, {})
     assert.strictEqual(grok.connectorId.value, "grok")
@@ -196,6 +198,7 @@ describe("runner connector presets", () => {
       // 2.0: the llm4zio-era name is no longer read — the default wins.
       assert.strictEqual(yield* coderFromEnvironment({ LLM4ZIO_CODER: "codex" }), claude)
       assert.strictEqual(yield* coderFromEnvironment({ LLM4TS_CODER: "gemini" }), gemini)
+      assert.strictEqual(yield* coderFromEnvironment({ LLM4TS_CODER: "omp" }), omp)
       assert.strictEqual(yield* coderFromEnvironment({ LLM4TS_CODER: "agy" }), antigravity)
       assert.strictEqual(yield* coderFromEnvironment({ LLM4TS_CODER: "grok" }), grok)
       assert.strictEqual(yield* coderFromEnvironment({ LLM4TS_CODER: "cursor" }), cursor)
@@ -302,7 +305,7 @@ describe("runner connector presets", () => {
   it.effect("refuses an unknown name for either seat, with the names it reads", () =>
     Effect.gen(function* () {
       const expected =
-        "agy|antigravity|antigravity-cli|claude|claude-cli|codex|cursor|gemini|gemini-cli|grok|opencode|pi"
+        "agy|antigravity|antigravity-cli|claude|claude-cli|codex|cursor|gemini|gemini-cli|grok|omp|opencode|pi"
       for (const variable of ["LLM4TS_CODER", "LLM4TS_REASONER"]) {
         const usage = yield* Effect.flip(
           seatsFromEnvironment({ coder: pi, reasoner: claude }, { [variable]: " Codx " })

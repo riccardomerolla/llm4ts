@@ -70,8 +70,8 @@ describe("equivalence diff and report", () => {
       [{ vector, mismatches }],
       ["calculate-fee", "unexercised-rule"]
     )
-    assert.match(report, /calculate-fee.*FAILING/)
-    assert.match(report, /unexercised-rule.*UNEXERCISED/)
+    assert.match(report, /calculate-fee.*fail/)
+    assert.match(report, /unexercised-rule.*unexercised \|/)
     assert.match(report, /2\.50.*2\.60/)
     assert.match(report, /never summed/)
   })

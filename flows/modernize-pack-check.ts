@@ -204,7 +204,8 @@ const program = Effect.gen(function* () {
               for (const rule of rules) {
                 const found = units[rule.name] ?? []
                 yield* say(
-                  `${kind} '${rule.name}': ${plural(found.length, "unit")} — ${sample(found)}`
+                  `${kind} '${rule.name}': ${plural(found.length, "unit")} — ${sample(found)}` +
+                    (rule.required === undefined ? "" : ` (requires ${rule.required} vectors)`)
                 )
                 if (found.length === 0) {
                   warnings.push(

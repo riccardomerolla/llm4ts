@@ -993,6 +993,25 @@ comparison policy, and reports rule-by-rule coverage against the frozen
 `rules.txt`. Failures are triaged into fix specs plus plan tasks and the phase
 exits non-zero until every vector is green.
 
+A green replay is not enough on its own (ADR 0039). Every program and rule in
+`equivalence.md` has a status, and the phase exits non-zero unless all of them
+are `pass`:
+
+- `fail`: a vector mismatched, or the judge scored the program below the bar.
+- `truncated`: the spec-compliance judge, or the vector generator, saw only
+  part of its context. Raise `LLM4TS_CONTEXT_BUDGET` or split the spec, then
+  judge again (or delete the program's file under
+  `docs/modernization/vectors/`).
+- `unsupported`: the pack's coverage rule says `required: captured` and only
+  generated vectors exercise the unit.
+- `unknown`: the replay crashed, or no usable judge verdict is stored under
+  `docs/modernization/gate/`. Verdicts written before statuses existed count
+  as `unknown`; run `modernize-implement` or `modernize-review` on the branch,
+  before it merges, to refresh them.
+
+A rule no vector exercises is listed as `unexercised` and does not fail the
+phase.
+
 The replay command must print a JSON array of observations on stdout. Field
 values may be any JSON scalar — `{"ZSTC": 0}` is as acceptable as
 `{"ZSTC": "0"}` — and are rendered to strings before comparison, with `null`

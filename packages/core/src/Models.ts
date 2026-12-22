@@ -123,6 +123,7 @@ export const connectorTable = {
   OpenCode: { id: "opencode", kind: "Cli", executable: "opencode", names: ["opencode"] },
   Codex: { id: "codex", kind: "Cli", executable: "codex", names: ["codex"] },
   Pi: { id: "pi", kind: "Cli", executable: "pi", names: ["pi"] },
+  Omp: { id: "omp", kind: "Cli", executable: "omp", names: ["omp"] },
   AntigravityCli: {
     id: "antigravity-cli",
     kind: "Cli",
@@ -246,6 +247,7 @@ export const offeredCoders = inOrder<OfferedCoder>()([
   "Codex",
   "GeminiCli",
   "Pi",
+  "Omp",
   "AntigravityCli",
   "Grok",
   "Cursor",
