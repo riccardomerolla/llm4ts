@@ -125,7 +125,11 @@ threadName?)`; a lapsed login is `GwsLoginRequired`. `gws` holds the
   `LLM4TS_CONTEXT_BUDGET` (default 400_000). `truncations` reads back what this run shortened —
   flows append it to `provenance.json` — and `isolateTruncations` scopes a
   private log.
-- `@llm4ts/flow/ProgramJudge`: per-program spec-compliance judging.
+- `@llm4ts/flow/ProgramJudge`: per-program spec-compliance judging. Each
+  verdict carries a `VerdictStatus` (ADR 0039), stored with it and read back
+  by `storedStatus`.
+- `@llm4ts/flow/RuleUniverse`: the `rules.txt` format shared by the
+  modernize flows.
   `groupFiles` partitions changed files by the pack's per-program regex;
   `judgeAllPrograms` judges each program against only its slice of the diff
   (cached per program, resumable), judges the unassigned remainder once, and

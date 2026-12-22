@@ -86,6 +86,7 @@
     "./Roster": "./dist/Roster.js",
     "./RosterSeats": "./dist/RosterSeats.js",
     "./Roundtable": "./dist/Roundtable.js",
+    "./RuleUniverse": "./dist/RuleUniverse.js",
     "./RunState": "./dist/RunState.js",
     "./Settings": "./dist/Settings.js",
     "./Spans": "./dist/Spans.js",

@@ -14,7 +14,8 @@
 //      universe extraction wrote; the target side never re-enumerates it.
 //   4. Triage the failures into fix specs plus plan tasks appended for
 //      modernize-implement, extend the provenance manifest with the report
-//      hash, commit, and fail while any vector is red.
+//      hash, commit, and fail while any vector is red or any verdict is not a
+//      full pass: the stored judge verdicts count too (ADR 0039).
 //
 // Run: modernize-verify --repo ~/services/meridian-transfers
 import { join } from "node:path"
@@ -32,8 +33,22 @@ import {
   writeEquivVectors,
   type EquivObservation
 } from "@llm4ts/flow/Equiv"
-import { capped, renderTruncation, truncations, withShrink } from "@llm4ts/flow/Context"
-import { renderEquivReport, VectorVerdict } from "@llm4ts/flow/EquivReport"
+import {
+  capped,
+  lostContext,
+  renderTruncation,
+  trackTruncations,
+  truncations,
+  withShrink
+} from "@llm4ts/flow/Context"
+import {
+  VectorVerdict,
+  countStatuses,
+  programStatus,
+  renderEquivReport,
+  ruleVerdicts,
+  type ProgramStatus
+} from "@llm4ts/flow/EquivReport"
 import { PlanParseError } from "@llm4ts/flow/FlowError"
 import { structuredAndPublish } from "@llm4ts/flow/Usage"
 import { FlowEvents } from "@llm4ts/flow/FlowEvents"
@@ -56,6 +71,9 @@ import {
 } from "@llm4ts/runner"
 import { Task } from "@llm4ts/flow/Plan"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
+import { storedStatus, traceabilityLabel, unassignedLabel } from "@llm4ts/flow/ProgramJudge"
+import { aggregateStatus } from "@llm4ts/flow/Review"
+import { parseRuleUniverse } from "@llm4ts/flow/RuleUniverse"
 import { matchingFiles } from "@llm4ts/flow/SpecChecks"
 import { checkWall, wallBreachMessage } from "@llm4ts/flow/Wall"
 import type { WorkspaceShape } from "@llm4ts/flow/Workspace"
@@ -194,7 +212,8 @@ const toObservation = (
 
 const toVector = Effect.fn("modernize-verify.toVector")(function* (
   program: string,
-  generated: GeneratedVector
+  generated: GeneratedVector,
+  truncated: boolean
 ) {
   const observations: Array<EquivObservation> = []
   for (const observation of generated.observations) {
@@ -207,7 +226,10 @@ const toVector = Effect.fn("modernize-verify.toVector")(function* (
     tier: "generated",
     rules: generated.rules,
     inputs: canonicaliseFieldMap(generated.inputs),
-    observations
+    observations,
+    // Persisted with the vector: a resumed run skips generation and would
+    // otherwise forget the prompt had been cut.
+    ...(truncated ? { truncated } : {})
   })
 })
 
@@ -362,15 +384,18 @@ const program = Effect.gen(function* () {
         )
 
         const rulesText = (yield* files.read(join(input.workDir, pack.specsDir, "rules.txt"))) ?? ""
-        // Everything above `# waived` is the universe; the units below it were
-        // waived by a decision (ADR 0015) and are neither expected nor flagged.
-        const rulesLines = rulesText.split(/\r?\n/).map((line) => line.trim())
-        const waivedAt = rulesLines.indexOf("# waived")
-        const universe = (waivedAt < 0 ? rulesLines : rulesLines.slice(0, waivedAt)).filter(
-          (line) => line.length > 0
-        )
-        const waived =
-          waivedAt < 0 ? [] : rulesLines.slice(waivedAt + 1).filter((l) => l.length > 0)
+        // Units waived by a decision (ADR 0015) are neither expected nor flagged.
+        const { expected: universe, waived, requiresCaptured } = parseRuleUniverse(rulesText)
+        if (
+          requiresCaptured === undefined &&
+          pack.coverage.some((rule) => rule.required === "captured")
+        ) {
+          return yield* FlowAborted.make({
+            message:
+              `pack '${pack.name}' requires captured vectors, but ${pack.specsDir}/rules.txt does ` +
+              "not say for which units — run modernize-pack-upgrade on the legacy side and reseed"
+          })
+        }
         if (waived.length > 0) {
           yield* context.events.publish(
             Info.make({
@@ -427,21 +452,23 @@ const program = Effect.gen(function* () {
                   // `universe` is every rule in the estate's rules.txt, sent
                   // once per program, so this is the largest prompt the phase
                   // builds — budget it like the rest.
-                  const generated = yield* withShrink(`vectors[${name}]`, (cap) =>
-                    Effect.gen(function* () {
-                      const prompt = yield* capped(
-                        `vectors[${name}]`,
-                        generatePrompt(pack, name, spec, feature, universe),
-                        cap
-                      )
-                      return yield* structuredAndPublish(
-                        context.reasoning,
-                        context.events,
-                        prompt,
-                        GeneratedVectors,
-                        generatedVectorsJsonSchema
-                      )
-                    })
+                  const { value: generated, recorded } = yield* trackTruncations(
+                    withShrink(`vectors[${name}]`, (cap) =>
+                      Effect.gen(function* () {
+                        const prompt = yield* capped(
+                          `vectors[${name}]`,
+                          generatePrompt(pack, name, spec, feature, universe),
+                          cap
+                        )
+                        return yield* structuredAndPublish(
+                          context.reasoning,
+                          context.events,
+                          prompt,
+                          GeneratedVectors,
+                          generatedVectorsJsonSchema
+                        )
+                      })
+                    )
                   ).pipe(Effect.provideService(FlowEvents, context.events))
                   if (generated.vectors.length === 0) {
                     return yield* FlowAborted.make({
@@ -450,7 +477,7 @@ const program = Effect.gen(function* () {
                   }
                   const vectors: Array<EquivVector> = []
                   for (const candidate of generated.vectors) {
-                    vectors.push(yield* toVector(name, candidate))
+                    vectors.push(yield* toVector(name, candidate, lostContext(recorded)))
                   }
                   // generateVectorsResumably persists the returned text, so the
                   // encoder writes into a scratch path and hands back its body.
@@ -523,7 +550,8 @@ const program = Effect.gen(function* () {
                     mismatches: vector.observations.map((expected) => ({
                       _tag: "Missing" as const,
                       expected
-                    }))
+                    })),
+                    crashed: true
                   })
                 )
               } else {
@@ -549,12 +577,40 @@ const program = Effect.gen(function* () {
             : [...new Set(verdicts.flatMap((verdict) => verdict.vector.rules))].sort()
         const failing = verdicts.filter((verdict) => !verdict.passed)
 
+        // The judge runs in modernize-implement and modernize-review; what it
+        // concluded, and on how much of its context, is stored per program.
+        const gateDir = join(input.workDir, ModDir, "gate")
+        const vectorsReplayed = verdicts.map((verdict) => verdict.vector)
+        const programStatuses: Array<ProgramStatus> = []
+        for (const name of programs) {
+          programStatuses.push(
+            programStatus(name, yield* storedStatus(files, gateDir, name), vectorsReplayed)
+          )
+        }
+        // The cross-program passes only exist when the branch gave them
+        // something to judge, so their absence says nothing.
+        for (const label of [unassignedLabel, traceabilityLabel]) {
+          const status = yield* storedStatus(files, gateDir, label)
+          if (status !== undefined) {
+            programStatuses.push(programStatus(label, status, []))
+          }
+        }
+        const rules = ruleVerdicts(verdicts, allRules, requiresCaptured)
+        const verdictStatus = aggregateStatus([
+          ...programStatuses.map(({ status }) => status),
+          ...rules.flatMap(({ status }) => (status === "unexercised" ? [] : [status])),
+          ...(failing.length > 0 ? ["fail" as const] : [])
+        ])
+
         yield* stage(
           context.events,
           "report",
           files.writeAtomic(
             join(input.workDir, ModDir, "equivalence.md"),
-            renderEquivReport(verdicts, allRules)
+            renderEquivReport(verdicts, allRules, {
+              ...(requiresCaptured === undefined ? {} : { requiresCaptured }),
+              programs: programStatuses
+            })
           )
         )
 
@@ -659,6 +715,9 @@ const program = Effect.gen(function* () {
               Provenance.make({
                 ...current,
                 ...(report === undefined ? {} : { equivalenceReport: report }),
+                verdictStatuses: Object.fromEntries(
+                  programStatuses.map(({ program, status }) => [program, status])
+                ),
                 contextTruncations: [
                   ...current.contextTruncations,
                   ...recorded.map(renderTruncation)
@@ -672,7 +731,9 @@ const program = Effect.gen(function* () {
         const captured = verdicts.filter((verdict) => verdict.vector.tier === "captured").length
         const summary =
           `${verdicts.filter((verdict) => verdict.passed).length}/${verdicts.length} vectors green ` +
-          `(${generated} generated, ${captured} captured)`
+          `(${generated} generated, ${captured} captured); ` +
+          `programs: ${countStatuses(programStatuses.map(({ status }) => status))}; ` +
+          `rules: ${countStatuses(rules.map(({ status }) => status))}`
 
         yield* stage(
           context.events,
@@ -690,6 +751,23 @@ const program = Effect.gen(function* () {
             message:
               `equivalence not proven: ${failing.length} failing vector(s) — see ` +
               `${ModDir}/equivalence.md; fix specs filed, rerun modernize-implement`
+          })
+        }
+        if (verdictStatus !== "pass") {
+          return yield* FlowAborted.make({
+            message: [
+              `equivalence not proven (${verdictStatus}): ${summary}`,
+              ...programStatuses
+                .filter(({ status }) => status !== "pass")
+                .map(({ program, status, reason }) => `- ${program}: ${status} — ${reason}`),
+              ...rules
+                .filter(({ status }) => status === "unsupported")
+                .map(({ rule }) => `- ${rule}: unsupported — no captured vector exercises it`),
+              `see ${ModDir}/equivalence.md. A judge verdict is refreshed by modernize-implement or ` +
+                "modernize-review on the branch; a truncated one also needs a larger " +
+                `LLM4TS_CONTEXT_BUDGET or a smaller spec, and truncated vectors their file under ` +
+                `${ModDir}/vectors deleted`
+            ].join("\n")
           })
         }
         yield* context.events.publish(Info.make({ message: summary }))

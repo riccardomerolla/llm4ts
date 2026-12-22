@@ -71,7 +71,14 @@ import {
   type JudgmentPolicy
 } from "./Judgment.ts"
 
-export { ReviewIssue, ReviewResult, Severity, reviewPrompt } from "./ReviewModel.ts"
+export {
+  ReviewIssue,
+  ReviewResult,
+  Severity,
+  VerdictStatus,
+  aggregateStatus,
+  reviewPrompt
+} from "./ReviewModel.ts"
 import { ReviewIssue, ReviewResult, reviewPrompt } from "./ReviewModel.ts"
 
 export const reviewJsonSchema: JsonSchema = {

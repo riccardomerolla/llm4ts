@@ -101,6 +101,33 @@ export const isolateTruncations = <A, E, R>(
   )
 
 /**
+ * Run `effect` and hand back the truncations its own calls recorded, for a
+ * caller that must know whether THIS answer saw all of its context. They
+ * still reach the ambient log, also when `effect` fails.
+ */
+export const trackTruncations = Effect.fn("@llm4ts/flow/Context.trackTruncations")(function* <
+  A,
+  E,
+  R
+>(
+  effect: Effect.Effect<A, E, R>
+): Effect.fn.Return<{ readonly value: A; readonly recorded: ReadonlyArray<Truncation> }, E, R> {
+  const fresh = yield* Ref.make<ReadonlyArray<Truncation>>([])
+  const value = yield* effect.pipe(
+    Effect.provideService(CurrentTruncations, fresh),
+    Effect.ensuring(Effect.flatMap(Ref.get(fresh), (recorded) => Effect.forEach(recorded, record)))
+  )
+  return { value, recorded: yield* Ref.get(fresh) }
+})
+
+/**
+ * Whether text was actually cut. A `shrunk` entry alone only lowered the
+ * ceiling, and the text may have fitted under it whole.
+ */
+export const lostContext = (recorded: ReadonlyArray<Truncation>): boolean =>
+  recorded.some((truncation) => truncation.kind === "capped")
+
+/**
  * `cap`, publishing a `FlowEvent` and recording the truncation when one
  * happens. `label` names what was shortened, so the event and the provenance
  * entry are readable ("specs", "branch diff", "judge context").

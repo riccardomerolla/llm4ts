@@ -7,7 +7,9 @@ import type { WorkspaceError, WorkspaceShape } from "./Workspace.ts"
 export class CoverageRule extends Schema.Class<CoverageRule>("CoverageRule")({
   name: Schema.String,
   files: Schema.String,
-  unit: Schema.String
+  unit: Schema.String,
+  /** The vector tier that must prove this rule's units (ADR 0039); absent accepts either. */
+  required: Schema.optionalKey(Schema.Literal("captured"))
 }) {}
 
 const capture = (regex: RegExp, text: string): ReadonlyArray<string> => {

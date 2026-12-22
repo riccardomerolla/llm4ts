@@ -2,8 +2,25 @@
 
 ## 4.28.0
 
+### Changed
+
+- `modernize-verify` no longer passes on a partial verdict (ADR 0039). Every
+  program and rule gets a status, `pass`, `fail`, `truncated`, `unsupported`
+  or `unknown`, and only `pass` counts as a pass. The spec-compliance judge's
+  status is stored with its verdict under `docs/modernization/gate/`, and
+  verify reads it.
+- **Judge existing targets again.** Verdicts stored by an earlier version
+  have no status and read as `unknown`, so `modernize-verify` fails until
+  `modernize-implement` or `modernize-review` has judged the branch again.
+- The rule table of `equivalence.md` uses the new status words instead of
+  `proven (…)`, `FAILING` and `UNEXERCISED`. A rule without vectors is still
+  listed and still does not fail the run.
+- Rules waived by a decision no longer appear as unexercised in the report.
+
 ### Added
 
+- `required: captured` on a pack's `## Coverage:` rule: a generated vector
+  no longer proves its units. No shipped kit sets it.
 - **Omp (Oh My Pi) connector.** `LLM4TS_CODER=omp`, `LLM4TS_REASONER=omp`, a
   roster entry or the runner's `omp` preset runs the `omp` CLI, checked
   against omp 19.8.4. Prompts go over stdin; text, tool calls, token usage,

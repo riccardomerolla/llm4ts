@@ -1,10 +1,11 @@
 import { reviewRulesPreamble } from "./Review.ts"
 import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import { Sample, type Dimension, type EvalResult, type Evaluator } from "@llm4ts/core/eval/Eval"
 import { makeEvaluator } from "@llm4ts/core/eval/Evaluator"
 import { judgeWithJudgment } from "@llm4ts/core/eval/Judge"
 import type { JudgmentShape } from "@llm4ts/core/judgment/Judgment"
-import { capped, withShrink } from "./Context.ts"
+import { budget, capped, lostContext, trackTruncations, withShrink } from "./Context.ts"
 import { FlowLlmError, type FlowError } from "./FlowError.ts"
 import {
   FlowEvents,
@@ -17,8 +18,8 @@ import { certaintyOf, decide, type JudgmentMode } from "./Judgment.ts"
 import type { GitToolShape } from "./GitTool.ts"
 import type { Pack } from "./Pack.ts"
 import type { PlainFileStoreShape } from "./Persistence.ts"
-import { ReviewIssue, ReviewResult, mergeReviewResults } from "./Review.ts"
-import { cachedReview, fingerprintOf } from "./ReviewCache.ts"
+import { ReviewIssue, ReviewResult, VerdictStatus, mergeReviewResults } from "./Review.ts"
+import { cachedValue, fingerprintOf, type CachedValueOptions } from "./ReviewCache.ts"
 
 // Per-program spec-compliance judging, shared by the implement and review
 // phases. A whole-branch judge call carries every spec and every diff hunk in
@@ -26,6 +27,22 @@ import { cachedReview, fingerprintOf } from "./ReviewCache.ts"
 // program at a time against only that program's slice of the diff keeps each
 // call small, and — wrapped in the review cache — makes the gate resumable: an
 // unchanged program reuses its stored verdict with no LLM call.
+
+/** One judged slice: its findings, and what the verdict is worth (ADR 0039). */
+export class ProgramVerdict extends ReviewResult.extend<ProgramVerdict>("ProgramVerdict")({
+  status: VerdictStatus
+}) {}
+
+/** Every slice's findings merged, with the status of each by label. */
+export class ProgramVerdicts extends ReviewResult.extend<ProgramVerdicts>("ProgramVerdicts")({
+  statuses: Schema.Record(Schema.String, VerdictStatus)
+}) {}
+
+/** The label of the pass over changed files no program claims. */
+export const unassignedLabel = "unassigned"
+
+/** The label of modernize-implement's estate-wide pass over the traceability index. */
+export const traceabilityLabel = "traceability"
 
 export interface GroupedFiles {
   readonly byProgram: Readonly<Record<string, ReadonlyArray<string>>>
@@ -196,12 +213,77 @@ export const unimplemented = (programs: ReadonlyArray<string>): ReviewResult =>
     summary: "judge:unimplemented"
   })
 
+const verdictPath = (gateDir: string, label: string): string => join(gateDir, `${label}.json`)
+
+/**
+ * Evaluate one bounded judge call and store its verdict at
+ * `gateDir/<label>.json`. The status is `truncated` whenever the call cut its
+ * context, whatever the scores say: the findings stand, the pass does not.
+ * An entry stored before statuses existed does not decode, so it is judged
+ * again.
+ */
+export const storedVerdict = <R>(
+  options: Pick<ProgramJudgeOptions, "files" | "gateDir" | "dimensions">,
+  label: string,
+  fingerprint: string,
+  evaluate: Effect.Effect<EvalResult, FlowError, R>,
+  cache: CachedValueOptions = {}
+): Effect.Effect<ProgramVerdict, FlowError, R> =>
+  cachedValue(
+    options.files,
+    verdictPath(options.gateDir, label),
+    ProgramVerdict,
+    fingerprint,
+    trackTruncations(evaluate).pipe(
+      Effect.map(({ value, recorded }) => {
+        const result = issues(value, options.dimensions, label)
+        return ProgramVerdict.make({
+          issues: result.issues,
+          summary: result.summary,
+          status: lostContext(recorded) ? "truncated" : result.isClean ? "pass" : "fail"
+        })
+      })
+    ),
+    cache
+  ).pipe(Effect.map((cached) => cached.value))
+
+const StoredStatus = Schema.fromJsonString(
+  Schema.Struct({ result: Schema.Struct({ status: VerdictStatus }) })
+)
+
+/**
+ * The status stored for `label`: `undefined` when nothing was judged, and
+ * `unknown` when the entry carries no readable status.
+ */
+export const storedStatus = Effect.fn("@llm4ts/flow/ProgramJudge.storedStatus")(function* (
+  files: PlainFileStoreShape,
+  gateDir: string,
+  label: string
+): Effect.fn.Return<VerdictStatus | undefined, FlowError> {
+  const contents = yield* files.read(verdictPath(gateDir, label))
+  if (contents === undefined) {
+    return undefined
+  }
+  return yield* Schema.decodeUnknownEffect(StoredStatus)(contents).pipe(
+    Effect.map((entry): VerdictStatus => entry.result.status),
+    Effect.orElseSucceed((): VerdictStatus => "unknown")
+  )
+})
+
+/** The labels whose verdict neither passed nor failed, as `NAME status`. */
+export const inconclusive = (
+  statuses: Readonly<Record<string, VerdictStatus>>
+): ReadonlyArray<string> =>
+  Object.entries(statuses).flatMap(([label, status]) =>
+    status === "pass" || status === "fail" ? [] : [`${label} ${status}`]
+  )
+
 const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
   options: ProgramJudgeOptions,
   label: string,
   spec: string,
   diff: string
-): Effect.fn.Return<ReviewResult, FlowError, FlowEvents> {
+): Effect.fn.Return<ProgramVerdict, FlowError, FlowEvents> {
   const events = yield* FlowEvents
   const rubric = rubricText(options.dimensions)
   const judge =
@@ -214,10 +296,13 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
     options.judgment === undefined
       ? []
       : [options.judgment.mode ?? "observe", options.judgment.judgment.identity]
-  return yield* cachedReview(
-    options.files,
-    join(options.gateDir, `${label}.json`),
-    fingerprintOf([spec, diff, rubric, ...judgmentKey]),
+  // A verdict cut to the budget must not outlive a larger one.
+  const limit = budget()
+  const budgetKey = spec.length > limit || diff.length > limit ? [`budget:${limit}`] : []
+  return yield* storedVerdict(
+    options,
+    label,
+    fingerprintOf([spec, diff, rubric, ...judgmentKey, ...budgetKey]),
     events.publish(Info.make({ message: `judging ${label}` })).pipe(
       Effect.andThen(
         withShrink(`judge[${label}]`, (cap) =>
@@ -231,11 +316,35 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
               .pipe(Effect.mapError(FlowLlmError.from))
           })
         )
-      ),
-      Effect.map((scored) => issues(scored, options.dimensions, label))
+      )
     )
   )
 })
+
+/** Nothing to judge against: the stored verdict must say so rather than keep an older pass. */
+const withoutSpec = (
+  options: ProgramJudgeOptions,
+  program: string
+): Effect.Effect<ProgramVerdict, FlowError> =>
+  cachedValue(
+    options.files,
+    verdictPath(options.gateDir, program),
+    ProgramVerdict,
+    fingerprintOf([]),
+    Effect.succeed(
+      ProgramVerdict.make({
+        issues: [
+          ReviewIssue.make({
+            severity: "Critical",
+            title: `judge[${program}]: spec is empty`,
+            description: `${program} has a spec file with no content, so nothing could be judged.`
+          })
+        ],
+        summary: `judge:${program}`,
+        status: "unknown"
+      })
+    )
+  ).pipe(Effect.map((cached) => cached.value))
 
 /**
  * Judge every program whose files changed, plus one pass over the unassigned
@@ -245,19 +354,27 @@ const judgeSlice = Effect.fn("@llm4ts/flow/ProgramJudge.judgeSlice")(function* (
  */
 export const judgeAllPrograms = Effect.fn("@llm4ts/flow/ProgramJudge.judgeAll")(function* (
   options: ProgramJudgeOptions
-): Effect.fn.Return<ReviewResult, FlowError, FlowEvents> {
+): Effect.fn.Return<ProgramVerdicts, FlowError, FlowEvents> {
   const changed = yield* options.git.changedFilesVsBase(options.base)
   const { byProgram, unassigned } = groupFiles(options.pack, options.programs, changed)
   const active = options.programs.filter((program) => (byProgram[program] ?? []).length > 0)
   const untouched = options.programs.filter((program) => (byProgram[program] ?? []).length === 0)
 
-  const perProgram: Array<ReviewResult> = []
+  const perProgram: Array<ProgramVerdict> = []
+  const statuses: Record<string, VerdictStatus> = Object.fromEntries(
+    untouched.map((program) => [program, "unknown"])
+  )
   for (const program of active) {
     const spec = yield* options.specFor(program)
     // The file slice comes from groupFiles — re-deriving it per program would
     // be N+1 git invocations for the same answer.
     const diff = yield* options.git.diffVsBaseScoped(options.base, byProgram[program] ?? [])
-    perProgram.push(yield* judgeSlice(options, program, spec, diff))
+    const verdict =
+      spec.trim().length === 0
+        ? yield* withoutSpec(options, program)
+        : yield* judgeSlice(options, program, spec, diff)
+    perProgram.push(verdict)
+    statuses[program] = verdict.status
   }
 
   if (unassigned.length > 0) {
@@ -265,8 +382,11 @@ export const judgeAllPrograms = Effect.fn("@llm4ts/flow/ProgramJudge.judgeAll")(
     const specs = yield* Effect.forEach(options.programs, options.specFor).pipe(
       Effect.map((all) => all.join("\n\n"))
     )
-    perProgram.push(yield* judgeSlice(options, "unassigned", specs, diff))
+    const verdict = yield* judgeSlice(options, unassignedLabel, specs, diff)
+    perProgram.push(verdict)
+    statuses[unassignedLabel] = verdict.status
   }
 
-  return mergeReviewResults([...perProgram, unimplemented(untouched)])
+  const merged = mergeReviewResults([...perProgram, unimplemented(untouched)])
+  return ProgramVerdicts.make({ issues: merged.issues, summary: merged.summary, statuses })
 })

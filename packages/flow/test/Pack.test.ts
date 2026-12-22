@@ -74,6 +74,27 @@ unit: CALL '([^']+)'
     })
   )
 
+  it.effect("reads 'required: captured' on a coverage rule and refuses anything else", () =>
+    Effect.gen(function* () {
+      const workspace = yield* makeMemoryWorkspace()
+      const manifest = (heading: string, required: string): string =>
+        `# Pack: strict\n\nsource: cobol\n\n## ${heading}: paragraph\n\nfiles: .*\nunit: (x)\n${required}\n`
+      yield* workspace.write("pack/pack.md", manifest("Coverage", "required: captured"))
+      assert.strictEqual((yield* loadPack(workspace, "pack")).coverage[0]?.required, "captured")
+      yield* workspace.write("pack/pack.md", manifest("Coverage", ""))
+      assert.isUndefined((yield* loadPack(workspace, "pack")).coverage[0]?.required)
+      for (const [heading, required] of [
+        ["Coverage", "required: capture"],
+        ["Survey", "required: captured"]
+      ] as const) {
+        yield* workspace.write("pack/pack.md", manifest(heading, required))
+        const error = yield* Effect.flip(loadPack(workspace, "pack"))
+        assert.strictEqual(error._tag, "PlanParse")
+        assert.include(error.message, required)
+      }
+    })
+  )
+
   it.effect("lists gates in manifest order, even when a name looks like a number", () =>
     Effect.gen(function* () {
       const workspace = yield* makeMemoryWorkspace()
