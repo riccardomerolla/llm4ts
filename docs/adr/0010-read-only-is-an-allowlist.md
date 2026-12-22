@@ -146,3 +146,9 @@ and extension tools are absent from the advertised tool surface, Omp's
 read-only grade is `enforced`. Explicit `flags.tools` wins on a `readOnly`
 seat (still paired with `--no-tools`), while `noTools` drops any `tools` flag
 so toolless seats remain strictly toolless.
+
+`--no-tools` restricts this way only from omp 19.2.0 (`ompReadOnlyFloor`).
+Before it, the flag left MCP tools advertised: with an MCP server configured,
+18.0.0 sent its tool beside `read,grep,glob`, and 19.0.0 sent `write`. The
+connector asks `omp --version` once before the first turn of a read-only or
+toolless seat and refuses an older or unreadable version, typed.

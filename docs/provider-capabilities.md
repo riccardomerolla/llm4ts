@@ -49,7 +49,9 @@ connector's `readOnly` mapping restricts its harness (ADR 0010):
   anything older. Omp's `--no-tools --tools read,grep,glob` (observed on omp
   19.8.4 via RPC `dumpTools` and wire HTTP `tools`) removes every write, shell,
   eval, MCP, LSP, extension, custom, and memory tool from the advertised
-  surface, and `--no-tools` alone exposes `[]`. Gemini read-only runs
+  surface, and `--no-tools` alone exposes `[]`; both are taken only on
+  `ompReadOnlyFloor` (19.2.0) or newer and refused, typed, before the first
+  turn on anything older. Gemini read-only runs
   headless in `--approval-mode default`: Gemini's own write policy denies the
   shell, `write_file`, `replace`, `activate_skill` and `web_fetch` when
   non-interactive, unmatched tools default to deny, and the file tools refuse

@@ -6,11 +6,14 @@ import { ProviderError } from "../Errors.ts"
 import { ConnectorCapabilities, ConnectorIds, type LlmChunk, cliExecutable } from "../Models.ts"
 import type { ProcessExecutorShape } from "../ProcessExecutor.ts"
 import {
+  atLeastVersion,
   cumulativeUsage,
   effortWord,
   failClassifiedCliError,
   optionalModelArgs,
-  sortedFlagArgs
+  sortedFlagArgs,
+  versionCheckOnce,
+  versionTriple
 } from "./CliSupport.ts"
 import { parsePiAgentStreamLine } from "./PiConnector.ts"
 
@@ -23,6 +26,31 @@ const executable = cliExecutable("Omp")
  * the model's advertised tool list (ADR 0010).
  */
 export const ompReadOnlyTools = "read,grep,glob"
+
+/**
+ * The first omp whose `--no-tools` is a restriction: below it the flag only
+ * empties the built-in list, and the user's MCP tools (and, on 19.0, `write`)
+ * stay in the model's reach. llm4ts refuses a read-only or toolless seat on
+ * anything older (ADR 0010).
+ */
+export const ompReadOnlyFloor = "19.2.0"
+
+/** Why this omp cannot hold a read-only or toolless seat, or nothing when it can. */
+export const ompReadOnlyProblem = (versionText: string): string | undefined => {
+  const version = versionTriple(versionText)
+  const floor = versionTriple(ompReadOnlyFloor) ?? []
+  if (version === undefined) {
+    return (
+      `could not read the omp version from '${versionText.trim()}'; a read-only seat needs ` +
+      `omp >= ${ompReadOnlyFloor}, whose --no-tools keeps MCP tools out`
+    )
+  }
+  return atLeastVersion(version, floor)
+    ? undefined
+    : `omp ${version.join(".")} cannot enforce a read-only seat: --no-tools keeps MCP tools ` +
+        `until ${ompReadOnlyFloor}; upgrade omp, or give the judge and ` +
+        "reviewer seats to another harness"
+}
 
 const withoutToolsFlag = (
   flags: Readonly<Record<string, string>>
@@ -68,9 +96,19 @@ export const makeOmpConnector = (
   const cwd = config.workingDir ?? "."
   const extraArgs = ompExtraArgs(config)
 
+  // Both seats rest on `--no-tools`, so both need `ompReadOnlyFloor`.
+  const checkFloorOnce =
+    config.readOnly || config.noTools
+      ? versionCheckOnce(
+          executor.run([executable, "--version"], cwd, config.envVars),
+          ompReadOnlyProblem
+        )
+      : Effect.void
+
   const complete = Effect.fn("@llm4ts/core/providers/OmpConnector.complete")(function* (
     prompt: string
   ) {
+    yield* checkFloorOnce
     const result = yield* executor.runWithStdin(
       [executable, "-p", ...extraArgs],
       cwd,
@@ -88,34 +126,39 @@ export const makeOmpConnector = (
   })
 
   const completeStream = (prompt: string) =>
-    executor
-      .runStreamingWithStdin(
-        [executable, "-p", "--mode", "json", ...extraArgs],
-        cwd,
-        config.envVars,
-        prompt
-      )
-      .pipe(
-        // A turn that fails before emitting a `message_end` error (refused
-        // flag, missing credentials, startup failure) puts the reason on
-        // stderr; classify relayed quota errors there just like on the stream.
-        Stream.catch((error) =>
-          Stream.fromEffect(
-            failClassifiedCliError("omp", "omp failed", error.message).pipe(
-              Effect.catchTag("ProviderError", () => Effect.fail(error))
-            )
+    Stream.fromEffect(checkFloorOnce).pipe(
+      Stream.drain,
+      Stream.concat(
+        executor
+          .runStreamingWithStdin(
+            [executable, "-p", "--mode", "json", ...extraArgs],
+            cwd,
+            config.envVars,
+            prompt
           )
-        ),
-        Stream.flatMap((line) => Stream.fromIterable(parseOmpStreamLine(line))),
-        // omp reports usage per assistant message; a turn is all of them.
-        cumulativeUsage,
-        Stream.mapEffect((chunk) => {
-          const message = chunk.metadata.ompError
-          return message === undefined
-            ? Effect.succeed(chunk)
-            : failClassifiedCliError("omp", "omp error", message)
-        })
+          .pipe(
+            // A turn that fails before emitting a `message_end` error (refused
+            // flag, missing credentials, startup failure) puts the reason on
+            // stderr; classify relayed quota errors there just like on the stream.
+            Stream.catch((error) =>
+              Stream.fromEffect(
+                failClassifiedCliError("omp", "omp failed", error.message).pipe(
+                  Effect.catchTag("ProviderError", () => Effect.fail(error))
+                )
+              )
+            ),
+            Stream.flatMap((line) => Stream.fromIterable(parseOmpStreamLine(line))),
+            // omp reports usage per assistant message; a turn is all of them.
+            cumulativeUsage,
+            Stream.mapEffect((chunk) => {
+              const message = chunk.metadata.ompError
+              return message === undefined
+                ? Effect.succeed(chunk)
+                : failClassifiedCliError("omp", "omp error", message)
+            })
+          )
       )
+    )
 
   return makeCliConnector({
     id: ConnectorIds.Omp,
@@ -123,6 +166,7 @@ export const makeOmpConnector = (
     // Verified on omp 19.8.4 (RPC `dumpTools` and wire HTTP `tools`):
     // `--no-tools --tools read,grep,glob` removes every write/shell/eval/MCP/
     // extension tool from the advertised tool list, and `--no-tools` leaves `[]`.
+    // `checkFloorOnce` refuses these seats on an omp older than that behaviour.
     capabilities: ConnectorCapabilities.make({
       interactiveSessions: true,
       readOnlyEnforcement: "enforced",

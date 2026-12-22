@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 import { makeCliConnector, type CliAuthProbe, type CliConnectorShape } from "../Connector.ts"
 import type { CliConnectorConfig } from "../ConnectorConfig.ts"
-import { InvalidRequestError, ProviderError, type LlmError } from "../Errors.ts"
+import { ProviderError } from "../Errors.ts"
 import {
   ConnectorCapabilities,
   ConnectorIds,
@@ -28,6 +28,7 @@ import {
   toolResultChunk,
   toolResultText,
   usageEventChunk,
+  versionCheckOnce,
   versionTriple,
   statusChunk
 } from "./CliSupport.ts"
@@ -252,19 +253,12 @@ export const makePiConnector = (
   // A read-only seat is only taken on a pi whose read allowlist can exclude
   // MCP tools (`piReadOnlyFloor`): the version answer decides before the
   // first turn, once per connector; a failed probe is retried on the next.
-  let floorChecked = !config.readOnly
-  const checkFloorOnce: Effect.Effect<void, LlmError> = Effect.suspend(() =>
-    floorChecked
-      ? Effect.void
-      : Effect.flatMap(executor.run([executable, "--version"], cwd, config.envVars), (result) => {
-          const problem = piReadOnlyProblem([...result.stdout, ...result.stderr].join("\n"))
-          return problem === undefined
-            ? Effect.sync(() => {
-                floorChecked = true
-              })
-            : Effect.fail(InvalidRequestError.make({ message: problem }))
-        })
-  )
+  const checkFloorOnce = config.readOnly
+    ? versionCheckOnce(
+        executor.run([executable, "--version"], cwd, config.envVars),
+        piReadOnlyProblem
+      )
+    : Effect.void
 
   const complete = Effect.fn("@llm4ts/core/providers/PiConnector.complete")(function* (
     prompt: string

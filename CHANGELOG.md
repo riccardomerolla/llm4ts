@@ -12,11 +12,11 @@
   isolated seat adds `--no-extensions --no-skills --no-rules
 --no-context-files`.
 - A read-only omp seat runs with `--no-tools --tools read,grep,glob` and a
-  toolless one with `--no-tools` (ADR 0010, amended). Use omp 19.2.0 or newer
-  for these seats: on older versions `--no-tools` leaves the user's MCP tools
-  available.
-- `makeOmpConnector`, `ompExtraArgs`, `ompReadOnlyTools` and
-  `parseOmpStreamLine` are exported from `@llm4ts/core/providers/OmpConnector`.
+  toolless one with `--no-tools` (ADR 0010, amended). Both need omp 19.2.0 or
+  newer and are refused, before the first turn, on anything older, where
+  `--no-tools` leaves the user's MCP tools available.
+- `makeOmpConnector`, `ompExtraArgs`, `ompReadOnlyTools`, `ompReadOnlyFloor`,
+  `ompReadOnlyProblem` and `parseOmpStreamLine` are exported from `@llm4ts/core/providers/OmpConnector`.
 
 ## 4.27.0
 

@@ -16,6 +16,8 @@ import { collect } from "@llm4ts/core/Streaming"
 import {
   makeOmpConnector,
   ompExtraArgs,
+  ompReadOnlyFloor,
+  ompReadOnlyProblem,
   ompReadOnlyTools,
   parseOmpStreamLine
 } from "@llm4ts/core/providers/OmpConnector"
@@ -299,6 +301,57 @@ describe("OmpConnector", () => {
       assert.strictEqual(healthy.authStatus, "Unknown")
       assert.strictEqual(unhealthy.availability, "Unhealthy")
       assert.strictEqual(unhealthy.authStatus, "Unknown")
+    })
+  )
+
+  it("names why an omp version cannot hold a read-only seat", () => {
+    assert.isUndefined(ompReadOnlyProblem(`omp/${ompReadOnlyFloor}`))
+    assert.isUndefined(ompReadOnlyProblem("omp/19.8.4"))
+    assert.match(ompReadOnlyProblem("omp/19.1.1") ?? "", /omp 19\.1\.1 cannot enforce/)
+    assert.match(ompReadOnlyProblem("dev build") ?? "", /could not read the omp version/)
+  })
+
+  it.effect("refuses read-only and toolless seats on an omp below the floor, before a turn", () =>
+    Effect.gen(function* () {
+      const versions = yield* Ref.make(0)
+      const turns = yield* Ref.make(0)
+      const executor = (version: string) =>
+        makeProcessExecutor({
+          run: () =>
+            Ref.update(versions, (n) => n + 1).pipe(
+              Effect.as(ProcessResult.make({ stdout: [version], exitCode: 0 }))
+            ),
+          runWithStdin: () =>
+            Ref.update(turns, (n) => n + 1).pipe(
+              Effect.as(ProcessResult.make({ stdout: ["ok"], exitCode: 0 }))
+            ),
+          runStreaming: () => Stream.empty,
+          runStreamingWithStdin: () =>
+            Stream.fromEffect(Ref.update(turns, (n) => n + 1).pipe(Effect.as(deltaOne)))
+        })
+      for (const seat of [{ readOnly: true }, { noTools: true }]) {
+        const config = CliConnectorConfig.make({ connectorId: ConnectorIds.Omp, ...seat })
+        const old = makeOmpConnector(config, executor("omp/19.1.1"))
+        assert.strictEqual((yield* Effect.flip(old.complete("go")))._tag, "InvalidRequestError")
+        assert.strictEqual(
+          (yield* Effect.flip(Stream.runDrain(old.completeStream("go"))))._tag,
+          "InvalidRequestError"
+        )
+        assert.strictEqual(yield* Ref.get(turns), 0)
+
+        // A pass is remembered: one version probe for two turns.
+        yield* Ref.set(versions, 0)
+        const current = makeOmpConnector(config, executor("omp/19.8.4"))
+        assert.strictEqual(yield* current.complete("go"), "ok")
+        assert.strictEqual((yield* collect(current.completeStream("go"))).content, "Hello ")
+        assert.strictEqual(yield* Ref.get(versions), 1)
+        yield* Ref.set(turns, 0)
+      }
+
+      // A writing seat asks no version.
+      yield* Ref.set(versions, 0)
+      yield* makeOmpConnector(base, executor("omp/19.1.1")).complete("go")
+      assert.strictEqual(yield* Ref.get(versions), 0)
     })
   )
 })

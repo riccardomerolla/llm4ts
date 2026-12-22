@@ -4,8 +4,9 @@ import * as Option from "effect/Option"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import { ProviderError, type LlmError } from "../Errors.ts"
+import { InvalidRequestError, ProviderError, type LlmError } from "../Errors.ts"
 import { LlmChunk, TokenUsage, type Effort } from "../Models.ts"
+import type { ProcessResult } from "../ProcessExecutor.ts"
 import { classifyUsageLimit } from "../UsageLimits.ts"
 
 export type JsonValue = typeof Schema.Json.Type
@@ -291,3 +292,27 @@ export const statusChunk = (
       ...(detail === undefined || detail.length === 0 ? {} : { status_detail: detail })
     }
   })
+
+/**
+ * Refuses a seat, typed, when `problem` finds fault with the CLI's `--version`
+ * answer. A pass is remembered for the connector's life; a failed probe or a
+ * refusal is asked again on the next turn.
+ */
+export const versionCheckOnce = (
+  probe: Effect.Effect<ProcessResult, LlmError>,
+  problem: (versionText: string) => string | undefined
+): Effect.Effect<void, LlmError> => {
+  let passed = false
+  return Effect.suspend(() =>
+    passed
+      ? Effect.void
+      : Effect.flatMap(probe, (result) => {
+          const message = problem([...result.stdout, ...result.stderr].join("\n"))
+          return message === undefined
+            ? Effect.sync(() => {
+                passed = true
+              })
+            : Effect.fail(InvalidRequestError.make({ message }))
+        })
+  )
+}
