@@ -50,6 +50,28 @@ export class ReviewResult extends Schema.Class<ReviewResult>("ReviewResult")({
   }
 }
 
+/**
+ * What a verdict amounts to as evidence (ADR 0039). Only `pass` counts as a
+ * pass: `truncated` was rendered on part of its context, `unsupported` lacks
+ * the kind of vector its rule requires, and `unknown` never ran.
+ */
+export const VerdictStatus = Schema.Literals([
+  "pass",
+  "fail",
+  "truncated",
+  "unsupported",
+  "unknown"
+])
+export type VerdictStatus = typeof VerdictStatus.Type
+
+const worstFirst: ReadonlyArray<VerdictStatus> = ["fail", "unsupported", "truncated", "unknown"]
+
+/** `pass` only when there is a verdict and every one is `pass`; otherwise the worst of them. */
+export const aggregateStatus = (statuses: ReadonlyArray<VerdictStatus>): VerdictStatus =>
+  statuses.length === 0
+    ? "unknown"
+    : (worstFirst.find((status) => statuses.includes(status)) ?? "pass")
+
 export const reviewPrompt = (task: string, diff: string): string =>
   [
     `Review the change below for task "${task}". Report problems as JSON:`,

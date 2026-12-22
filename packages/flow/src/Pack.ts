@@ -215,12 +215,17 @@ const namedEntries = (body: string | undefined): ReadonlyArray<readonly [string,
 const namedItems = (body: string | undefined): Readonly<Record<string, string>> =>
   Object.fromEntries(namedEntries(body))
 
-const rules = (sections: ReadonlyArray<string>, prefix: string): ReadonlyArray<CoverageRule> =>
-  sections.flatMap((candidate) => {
+const rules = Effect.fn("@llm4ts/flow/Pack.rules")(function* (
+  sections: ReadonlyArray<string>,
+  kind: "Coverage" | "Survey"
+): Effect.fn.Return<ReadonlyArray<CoverageRule>, PlanParseError> {
+  const prefix = `## ${kind}: `
+  const parsed: Array<CoverageRule> = []
+  for (const candidate of sections) {
     const lines = candidate.split(/\r?\n/)
     const heading = lines[0]?.trim() ?? ""
     if (!heading.startsWith(prefix)) {
-      return []
+      continue
     }
     const fields = Object.fromEntries(
       lines.slice(1).flatMap((line) => {
@@ -228,16 +233,29 @@ const rules = (sections: ReadonlyArray<string>, prefix: string): ReadonlyArray<C
         return index < 0 ? [] : [[line.slice(0, index).trim(), line.slice(index + 1).trim()]]
       })
     )
-    return fields.files === undefined || fields.unit === undefined
-      ? []
-      : [
-          CoverageRule.make({
-            name: heading.slice(prefix.length).trim(),
-            files: fields.files,
-            unit: fields.unit
-          })
-        ]
-  })
+    // A misspelt value would silently drop the stricter gate the author asked for.
+    const required = fields.required
+    if (required !== undefined && (kind !== "Coverage" || required !== "captured")) {
+      return yield* PlanParseError.make({
+        message:
+          `pack manifest '${heading}' has 'required: ${required}' ` +
+          "(only 'required: captured' on a '## Coverage:' rule is supported)"
+      })
+    }
+    if (fields.files === undefined || fields.unit === undefined) {
+      continue
+    }
+    parsed.push(
+      CoverageRule.make({
+        name: heading.slice(prefix.length).trim(),
+        files: fields.files,
+        unit: fields.unit,
+        ...(required === undefined ? {} : { required: "captured" })
+      })
+    )
+  }
+  return parsed
+})
 
 const dimensions = (body: string | undefined): ReadonlyArray<Dimension> =>
   (body ?? "").split(/\r?\n/).flatMap((line) => {
@@ -420,7 +438,8 @@ export const loadPack = Effect.fn("@llm4ts/flow/Pack.load")(function* (
           cluster: commaList(consolidateValues.cluster),
           context: commaList(consolidateValues.context)
         }
-  const survey = rules(manifest.sections, "## Survey: ")
+  const coverage = yield* rules(manifest.sections, "Coverage")
+  const survey = yield* rules(manifest.sections, "Survey")
   const graph = yield* parseGraphRules(manifest.sections, survey)
   if (consolidate !== undefined) {
     const knownKinds = new Set([...survey.map((rule) => rule.name), ...edgeKindsOf(graph)])
@@ -473,7 +492,7 @@ export const loadPack = Effect.fn("@llm4ts/flow/Pack.load")(function* (
       )
     }),
     judgeDimensions: dimensions(section(manifest.sections, "Judge")),
-    coverage: rules(manifest.sections, "## Coverage: "),
+    coverage,
     survey,
     graph,
     prompts,

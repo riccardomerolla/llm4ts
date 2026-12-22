@@ -144,7 +144,9 @@ export class EquivVector extends Schema.Class<EquivVector>("EquivVector")({
   tier: EquivTier,
   rules: Schema.Array(Schema.String),
   inputs: Schema.Json,
-  observations: Schema.Array(EquivObservation)
+  observations: Schema.Array(EquivObservation),
+  /** Generated from a prompt that was cut to fit, so rules may be missing (ADR 0039). */
+  truncated: Schema.optionalKey(Schema.Boolean)
 }) {}
 
 export const CurrentEquivSchema = 1

@@ -36,6 +36,7 @@ import {
   waivedUnits
 } from "@llm4ts/flow/Decisions"
 import { packageVersion } from "@llm4ts/flow/Package"
+import { renderRuleUniverse } from "@llm4ts/flow/RuleUniverse"
 import {
   coverageReport,
   coverageUnits,
@@ -224,21 +225,10 @@ const program = Effect.gen(function* () {
                 ? Decisions.empty()
                 : yield* parseDecisions(decisionsText, `${ModDir}/decisions.md`)
             const unitsByRule = yield* coverageUnits(repo, pack.coverage)
-            const allUnits = [...new Set(Object.values(unitsByRule).flat())].sort()
             const waived = waivedUnits(decisions, { fragments, scenarios })
-            if (allUnits.length > 0) {
-              yield* files.writeAtomic(
-                join(modDirAbs, "rules.txt"),
-                [
-                  ...allUnits,
-                  ...(waived.length === 0
-                    ? []
-                    : [
-                        "# waived",
-                        ...waived.map((entry) => `${entry.unit} — waived by ${entry.by}`)
-                      ])
-                ].join("\n") + "\n"
-              )
+            const universe = renderRuleUniverse(pack.coverage, unitsByRule, waived)
+            if (universe !== undefined) {
+              yield* files.writeAtomic(join(modDirAbs, "rules.txt"), universe)
             }
             const trace = (yield* files.read(join(modDirAbs, "traceability.md"))) ?? ""
             const report = yield* coverageReport(repo, pack.coverage, trace, {

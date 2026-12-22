@@ -21,13 +21,13 @@
 import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import { withContract } from "@llm4ts/flow/AutonomyContract"
-import { Dimension, Sample, type EvalResult, type Evaluator } from "@llm4ts/core/eval/Eval"
+import { Dimension, Sample, type Evaluator } from "@llm4ts/core/eval/Eval"
 import { judge } from "@llm4ts/core/eval/Judge"
+import type { ReviewResult } from "@llm4ts/runner"
 import {
   FlowAborted,
   FlowLlmError,
   Info,
-  ReviewResult,
   asReadOnly,
   coderFromEnvironment,
   implementTaskLoop,
@@ -50,12 +50,19 @@ import {
 import { capped, renderTruncation, truncations, withShrink } from "@llm4ts/flow/Context"
 import { type FlowError } from "@llm4ts/flow/FlowError"
 import { FlowEvents, type FlowEventsShape } from "@llm4ts/flow/FlowEvents"
-import { judgeAllPrograms } from "@llm4ts/flow/ProgramJudge"
+import {
+  inconclusive,
+  judgeAllPrograms,
+  storedVerdict,
+  traceabilityLabel,
+  type ProgramVerdict
+} from "@llm4ts/flow/ProgramJudge"
+import { fingerprintOf } from "@llm4ts/flow/ReviewCache"
 import { Provenance, makeProvenanceStore } from "@llm4ts/flow/Provenance"
 import { ApprovedMarker, DraftApprovalMarker, requireApproval } from "@llm4ts/flow/Approval"
 import { loadPatternCards, taggedPatternIds } from "@llm4ts/flow/Patterns"
 import { nodePreflight } from "@llm4ts/flow/NodePreflight"
-import { ReviewIssue } from "@llm4ts/flow/Review"
+import type { ReviewIssue } from "@llm4ts/flow/Review"
 import { checkWall, wallBreachMessage } from "@llm4ts/flow/Wall"
 import { parseDecisions } from "@llm4ts/flow/Decisions"
 import type { PlainFileStoreShape } from "@llm4ts/flow/Persistence"
@@ -156,45 +163,37 @@ const decisionsBrief = Effect.fn("modernize-implement.decisionsBrief")(function*
  * changed-file name list alone can run to five figures of lines.
  */
 const traceabilityPass = (
-  complianceJudge: Evaluator<Sample>,
-  dimensions: ReadonlyArray<Dimension>,
+  options: {
+    readonly judge: Evaluator<Sample>
+    readonly dimensions: ReadonlyArray<Dimension>
+    readonly files: PlainFileStoreShape
+    readonly gateDir: string
+  },
   trace: string,
   changedFiles: ReadonlyArray<string>,
   userPrompt: string
-): Effect.Effect<ReviewResult, FlowError, FlowEvents> =>
-  withShrink("judge[traceability]", (cap) =>
-    Effect.gen(function* () {
-      const cappedTrace = yield* capped("traceability", trace, Math.floor(cap / 2))
-      const cappedNames = yield* capped(
-        "changed files",
-        `Files changed on this branch:\n${changedFiles.join("\n")}`,
-        Math.floor(cap / 2)
-      )
-      return yield* complianceJudge
-        .evaluate(Sample.make({ response: cappedNames, context: cappedTrace, query: userPrompt }))
-        .pipe(Effect.mapError(FlowLlmError.from))
-    })
-  ).pipe(Effect.map((scored: EvalResult) => traceabilityIssues(scored, dimensions)))
-
-const traceabilityIssues = (
-  scored: EvalResult,
-  dimensions: ReadonlyArray<Dimension>
-): ReviewResult => {
-  const subBar = scored.scores.filter(
-    (score) =>
-      score.score < (dimensions.find((dimension) => dimension.name === score.name)?.maxScore ?? 2)
-  )
-  return ReviewResult.make({
-    issues: subBar.map((score) =>
-      ReviewIssue.make({
-        severity: "Critical",
-        title: `judge[traceability]: ${score.name} scored ${score.score}`,
-        description: score.reasoning
+): Effect.Effect<ProgramVerdict, FlowError, FlowEvents> =>
+  // Stored for modernize-verify, never reused: a fix can change file contents
+  // without changing the names this pass sees.
+  storedVerdict(
+    options,
+    traceabilityLabel,
+    fingerprintOf([trace, ...changedFiles]),
+    withShrink(`judge[${traceabilityLabel}]`, (cap) =>
+      Effect.gen(function* () {
+        const cappedTrace = yield* capped("traceability", trace, Math.floor(cap / 2))
+        const cappedNames = yield* capped(
+          "changed files",
+          `Files changed on this branch:\n${changedFiles.join("\n")}`,
+          Math.floor(cap / 2)
+        )
+        return yield* options.judge
+          .evaluate(Sample.make({ response: cappedNames, context: cappedTrace, query: userPrompt }))
+          .pipe(Effect.mapError(FlowLlmError.from))
       })
     ),
-    summary: "judge:traceability"
-  })
-}
+    { reuse: false }
+  )
 
 /**
  * Append this run's recorded context truncations to the manifest, so a
@@ -474,16 +473,26 @@ const program = Effect.gen(function* () {
                 .pipe(Effect.map((text) => text ?? ""))
               const changed = yield* context.git.changedFilesVsBase(base)
               const traced = yield* traceabilityPass(
-                complianceJudge,
-                complianceDimensions,
+                { judge: complianceJudge, dimensions: complianceDimensions, files, gateDir },
                 trace,
                 changed,
                 input.prompt
               )
               const merged = mergeReviewResults([perProgram, traced])
               if (merged.isClean) {
+                const partial = inconclusive({
+                  ...perProgram.statuses,
+                  [traceabilityLabel]: traced.status
+                })
                 return yield* context.events.publish(
-                  Info.make({ message: "spec-compliance judge: branch cleared the bar" })
+                  Info.make({
+                    message:
+                      partial.length === 0
+                        ? "spec-compliance judge: branch cleared the bar"
+                        : `spec-compliance judge: no findings, but not a full pass (${partial.join(", ")}) — ` +
+                          "modernize-verify will refuse it; raise LLM4TS_CONTEXT_BUDGET or split the " +
+                          "program's spec, then rerun"
+                  })
                 )
               }
               if (round >= rounds) {

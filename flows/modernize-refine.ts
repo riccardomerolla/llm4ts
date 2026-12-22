@@ -67,6 +67,7 @@ import { structuredAndPublish } from "@llm4ts/flow/Usage"
 import { FlowEvents } from "@llm4ts/flow/FlowEvents"
 import type { FlowContextShape } from "@llm4ts/flow/FlowContext"
 import { Task } from "@llm4ts/flow/Plan"
+import { renderRuleUniverse } from "@llm4ts/flow/RuleUniverse"
 import { coverageUnits, matchingFiles } from "@llm4ts/flow/SpecChecks"
 import { SurveyGraph, closureFor } from "@llm4ts/flow/Survey"
 import { freshGraph, graphCachePath } from "@llm4ts/flow/GraphCache"
@@ -566,7 +567,6 @@ const program = Effect.gen(function* () {
           "rules",
           Effect.gen(function* () {
             const unitsByRule = yield* coverageUnits(repo, pack.coverage)
-            const allUnits = [...new Set(Object.values(unitsByRule).flat())].sort()
             const fragments = new Map<string, string>()
             for (const name of names) {
               const fragment = yield* files.read(join(modDirAbs, "traceability", `${name}.md`))
@@ -575,14 +575,9 @@ const program = Effect.gen(function* () {
               }
             }
             const waived = waivedUnits(decisions, { fragments, scenarios: packState.scenarios })
-            const lines = [
-              ...allUnits,
-              ...(waived.length === 0
-                ? []
-                : ["# waived", ...waived.map((entry) => `${entry.unit} — waived by ${entry.by}`)])
-            ]
-            if (allUnits.length > 0) {
-              yield* files.writeAtomic(join(modDirAbs, "rules.txt"), lines.join("\n") + "\n")
+            const universe = renderRuleUniverse(pack.coverage, unitsByRule, waived)
+            if (universe !== undefined) {
+              yield* files.writeAtomic(join(modDirAbs, "rules.txt"), universe)
             }
             if (waived.length > 0) {
               notes.push(`${waived.length} coverage unit(s) waived by decision`)

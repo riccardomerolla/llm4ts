@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `modernize-verify` no longer passes on a partial verdict (ADR 0039). Every
+  program and rule gets a status, `pass`, `fail`, `truncated`, `unsupported`
+  or `unknown`, and only `pass` counts as a pass. The spec-compliance judge's
+  status is stored with its verdict under `docs/modernization/gate/`, and
+  verify reads it.
+- **Judge existing targets again.** Verdicts stored by an earlier version
+  have no status and read as `unknown`, so `modernize-verify` fails until
+  `modernize-implement` or `modernize-review` has judged the branch again.
+- The rule table of `equivalence.md` uses the new status words instead of
+  `proven (…)`, `FAILING` and `UNEXERCISED`. A rule without vectors is still
+  listed and still does not fail the run.
+- Rules waived by a decision no longer appear as unexercised in the report.
+
+### Added
+
+- `required: captured` on a pack's `## Coverage:` rule: a generated vector
+  no longer proves its units. No shipped kit sets it.
+
 ## 4.27.0
 
 ### Changed

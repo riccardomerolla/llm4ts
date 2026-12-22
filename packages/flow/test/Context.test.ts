@@ -8,6 +8,8 @@ import {
   capped,
   defaultContextBudget,
   isolateTruncations,
+  lostContext,
+  trackTruncations,
   renderTruncation,
   truncations,
   withShrink,
@@ -202,6 +204,41 @@ describe("Context.withShrink", () => {
       assert.deepStrictEqual(second, [])
     })
   )
+})
+
+describe("Context.trackTruncations", () => {
+  it.effect("returns its own truncations and forwards them to the ambient log", () =>
+    Effect.gen(function* () {
+      const events = yield* makeCollectingFlowEvents
+      const { own, clean, ambient } = yield* isolateTruncations(
+        Effect.gen(function* () {
+          yield* capped("before", "x".repeat(100), 40)
+          const own = yield* trackTruncations(capped("mine", "x".repeat(100), 40))
+          const clean = yield* trackTruncations(capped("whole", "x", 40))
+          yield* trackTruncations(
+            capped("failed", "x".repeat(100), 40).pipe(Effect.andThen(Effect.fail("boom")))
+          ).pipe(Effect.ignore)
+          return { own, clean, ambient: yield* truncations }
+        })
+      ).pipe(Effect.provideService(FlowEvents, events))
+      assert.deepStrictEqual(
+        own.recorded.map((entry) => entry.label),
+        ["mine"]
+      )
+      assert.isTrue(lostContext(own.recorded))
+      assert.isFalse(lostContext(clean.recorded))
+      assert.deepStrictEqual(
+        ambient.map((entry) => entry.label),
+        ["before", "mine", "failed"]
+      )
+    })
+  )
+
+  it("does not count a lowered ceiling as lost text", () => {
+    assert.isFalse(
+      lostContext([{ label: "specs", originalChars: 100, keptChars: 50, kind: "shrunk" }])
+    )
+  })
 })
 
 describe("Context.renderTruncation", () => {

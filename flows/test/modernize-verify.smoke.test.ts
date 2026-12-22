@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import {
@@ -92,6 +92,12 @@ const replayScript = [
   "'"
 ].join("\n")
 
+const storedVerdict = (status: string, issues: ReadonlyArray<object> = []): string =>
+  JSON.stringify({
+    fingerprint: "f",
+    result: { issues, summary: "judge:ACCTXFR", status }
+  })
+
 const seedTarget = (fixture: Fixture): void => {
   initRepo(fixture.target)
   write(fixture.target, "docs/specs/ACCTXFR.md", "# ACCTXFR\n\nRule 1: post the ledger.\n")
@@ -123,6 +129,8 @@ const seedTarget = (fixture: Fixture): void => {
       fixSpecs: []
     })
   )
+  // What modernize-implement's judge left behind for verify to read.
+  write(fixture.target, "docs/modernization/gate/ACCTXFR.json", storedVerdict("pass"))
   writeExecutable(fixture.target, "scripts/replay.sh", replayScript)
   commitAll(fixture.target, "seeded target")
 }
@@ -158,7 +166,7 @@ describe(
         )
         assert.include(report, "0100-VALIDATE-INPUT")
         assert.include(report, "0200-POST-LEDGER")
-        assert.include(report, "UNEXERCISED", "0300-AUDIT has no vector and must be flagged")
+        assert.include(report, "unexercised", "0300-AUDIT has no vector and must be flagged")
 
         // Provenance carries the equivalence report's hash: the clean-room receipt.
         const provenance = readFileSync(
@@ -200,6 +208,100 @@ describe(
         assert.include(readFileSync(fix, "utf8"), "OVERDRAFT")
         const plan = readFileSync(join(fixture.target, "docs/modernization/plan.md"), "utf8")
         assert.include(plan, "## [ ] Emit OVERDRAFT as the reject reason")
+      } finally {
+        rmSync(fixture.root, { recursive: true, force: true })
+      }
+    })
+
+    it("fails on a truncated or missing judge verdict although every vector is green", () => {
+      const finding = { severity: "Critical", title: "judge[ACCTXFR]: gap", description: "" }
+      const cases = [
+        [storedVerdict("truncated"), "truncated"],
+        [storedVerdict("truncated", [finding]), "truncated"],
+        [JSON.stringify({ fingerprint: "f", result: { issues: [], summary: "" } }), "unknown"],
+        [undefined, "unknown"]
+      ] as const
+      for (const [judged, status] of cases) {
+        const fixture = makeFixture()
+        try {
+          seedTarget(fixture)
+          if (judged === undefined) {
+            rmSync(join(fixture.target, "docs/modernization/gate"), { recursive: true })
+          } else {
+            write(fixture.target, "docs/modernization/gate/ACCTXFR.json", judged)
+          }
+          commitAll(fixture.target, "judged")
+          installStub(fixture, stubProgram(responder))
+          const result = runFlow(fixture, "modernize-verify", fixture.target)
+          const output = `${result.stdout}${result.stderr}`
+          assert.notStrictEqual(result.status, 0, failureReport("verify", result))
+          assert.include(output, "2/2 vectors green")
+          assert.include(output, `equivalence not proven (${status})`)
+          assert.include(output, `ACCTXFR: ${status}`)
+          const read = (name: string) =>
+            readFileSync(join(fixture.target, "docs/modernization", name), "utf8")
+          assert.include(read("equivalence.md"), `| ACCTXFR | ${status} |`)
+          assert.include(read("provenance.json"), `"verdictStatuses":{"ACCTXFR":"${status}"}`)
+        } finally {
+          rmSync(fixture.root, { recursive: true, force: true })
+        }
+      }
+    })
+
+    it("fails when vectors came from a truncated prompt, also on the resumed run", () => {
+      const fixture = makeFixture()
+      try {
+        seedTarget(fixture)
+        installStub(fixture, stubProgram(responder))
+        const environment = { LLM4TS_CONTEXT_BUDGET: "1000" }
+        for (const attempt of [environment, {}]) {
+          const result = runFlow(fixture, "modernize-verify", fixture.target, attempt)
+          assert.notStrictEqual(result.status, 0, failureReport("verify", result))
+          assert.include(
+            `${result.stdout}${result.stderr}`,
+            "ACCTXFR: truncated — its vectors were generated from a truncated prompt"
+          )
+        }
+      } finally {
+        rmSync(fixture.root, { recursive: true, force: true })
+      }
+    })
+
+    it("fails a rule that requires a captured vector and only has a generated one", () => {
+      const fixture = makeFixture()
+      try {
+        seedTarget(fixture)
+        installStub(fixture, stubProgram(responder))
+        const manifest = join(fixture.packDir, "pack.md")
+        writeFileSync(
+          manifest,
+          readFileSync(manifest, "utf8").replace(
+            "## Coverage: cobol-paragraph\n\n",
+            "## Coverage: cobol-paragraph\n\nrequired: captured\n"
+          )
+        )
+
+        // A rules.txt from before the pack asked cannot be verified against it.
+        const stale = runFlow(fixture, "modernize-verify", fixture.target)
+        assert.notStrictEqual(stale.status, 0, failureReport("verify", stale))
+        assert.include(`${stale.stdout}${stale.stderr}`, "does not say for which units")
+
+        write(
+          fixture.target,
+          "docs/specs/rules.txt",
+          "0100-VALIDATE-INPUT\n0200-POST-LEDGER\n# requires captured\n0200-POST-LEDGER\n"
+        )
+        const result = runFlow(fixture, "modernize-verify", fixture.target)
+        const output = `${result.stdout}${result.stderr}`
+        assert.notStrictEqual(result.status, 0, failureReport("verify", result))
+        assert.include(output, "equivalence not proven (unsupported)")
+        assert.include(output, "rules: 1 pass, 1 unsupported")
+        const report = readFileSync(
+          join(fixture.target, "docs/modernization/equivalence.md"),
+          "utf8"
+        )
+        assert.include(report, "| 0100-VALIDATE-INPUT | 1/1 | — | pass |")
+        assert.include(report, "| 0200-POST-LEDGER | 1/1 | — | unsupported |")
       } finally {
         rmSync(fixture.root, { recursive: true, force: true })
       }
