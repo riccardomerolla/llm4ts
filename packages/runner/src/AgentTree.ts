@@ -2,7 +2,7 @@ import * as Duration from "effect/Duration"
 import type { TokenUsage } from "@llm4ts/core/Models"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { toolCategory } from "@llm4ts/flow/Activity"
+import { isHarnessPause, toolCategory } from "@llm4ts/flow/Activity"
 import {
   FlowEvent,
   cloneName,
@@ -75,7 +75,7 @@ export interface TreeLane extends RunLane<string> {
     | undefined
   /** Sub-agents the harness spawned on this lane (a delegate tool call), oldest first. */
   readonly children: ReadonlyArray<TreeChild>
-  /** A harness pause under way: `pi retry`, `pi compaction`. */
+  /** A harness pause under way: `pi retry`, `omp compaction`. */
   readonly pause: { readonly label: string; readonly since: number } | undefined
   /** Tasks running beside the lane's coder, each on a coder of its own (ADR 0034). */
   readonly taskCoders: ReadonlyArray<TreeTaskCoder>
@@ -303,9 +303,6 @@ const updateLane = (
   ...state,
   lanes: state.lanes.map((lane) => (lane.id === id ? update(lane) : lane))
 })
-
-/** A wait label that is a harness pausing itself, not the roster or a gate. */
-const isPause = (label: string): boolean => /^pi (retry|compaction)$/u.test(label)
 
 /**
  * A delegate tool that starts a sub-agent: Claude's Agent (Task before
@@ -539,8 +536,8 @@ const reduceEvent = (state: TreeState, at: number, event: FlowEvent): TreeState 
         : updateLane(current, lane.id, (open) => ({
             ...open,
             running: [...open.running, work],
-            // A harness pause (`pi retry`, `pi compaction`) is the lane's state while it lasts.
-            ...(event.kind === "wait" && isPause(event.label)
+            // A harness pause (`pi retry`, `omp compaction`) is the lane's state while it lasts.
+            ...(event.kind === "wait" && isHarnessPause(event.label)
               ? { pause: { label: event.label, since: at } }
               : {})
           }))

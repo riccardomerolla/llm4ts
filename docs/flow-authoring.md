@@ -216,7 +216,7 @@ because that is where its documentation and its neighbours live. Either
 import form works.
 
 This is `flows/implement.ts` verbatim. Unlike rung 1, it needs a real
-coding-agent CLI (`claude`, `codex`, `gemini`, `pi`, `agy`, `grok`, `cursor`,
+coding-agent CLI (`claude`, `codex`, `gemini`, `pi`, `omp`, `agy`, `grok`, `cursor`,
 or `opencode`) authenticated on your machine, and it writes to Git — it
 creates a branch, runs the agent, and commits:
 

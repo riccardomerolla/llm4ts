@@ -339,7 +339,7 @@ describe("delegation (ADR 0033)", () => {
 
 describe("harness status and durations (ADR 0033)", () => {
   it.effect(
-    "turns a harness status into a wait, and takes the tool duration the harness reports",
+    "turns a harness status into a wait naming the harness, and takes the tool duration the harness reports",
     () =>
       Effect.gen(function* () {
         const events = yield* makeCollectingFlowEvents
@@ -347,8 +347,8 @@ describe("harness status and durations (ADR 0033)", () => {
           withToolActivity(
             events,
             Stream.make(
-              statusChunk("retrying", "start", "529"),
-              statusChunk("retrying", "end"),
+              statusChunk("retrying", "start", "529", "omp"),
+              statusChunk("retrying", "end", undefined, "omp"),
               toolEventChunk("read", {}, "t1"),
               toolResultChunk("t1", { durationMs: 1234 })
             )
@@ -358,7 +358,7 @@ describe("harness status and durations (ADR 0033)", () => {
         const began = seen.find((event) => event._tag === "Began")
         assert.deepStrictEqual(began?._tag === "Began" ? [began.kind, began.label] : [], [
           "wait",
-          "pi retry"
+          "omp retry"
         ])
         const waits = seen.filter((event) => event._tag === "Timed" && event.kind === "wait")
         assert.strictEqual(waits.length, 1)
